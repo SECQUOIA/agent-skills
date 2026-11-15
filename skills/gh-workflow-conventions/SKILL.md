@@ -108,10 +108,11 @@ Run bundled helpers with `python3 -B`:
 
 ## Handoff
 
-Report the result, material evidence, and remaining gates concisely. Published
-GitHub text should explain the change or finding in the maintainer's voice; keep
-agent mechanics out unless they affect reproducibility. Do not claim completion
-while required current-head checks remain unverified. Apply the
+Report the result, material evidence, and remaining gates concisely.
+GitHub text, including drafts for the user to post, should explain the change or
+finding in the maintainer's voice; keep agent mechanics out unless they affect
+reproducibility. Do not claim completion while required current-head checks remain
+unverified. Apply the
 [published-PR completion gate](references/ci-and-checks.md) before delivering code
 changes; an individual watch timeout does not complete the workflow. Report each
 target independently when a request names several objects.
