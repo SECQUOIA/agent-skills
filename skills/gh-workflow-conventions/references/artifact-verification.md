@@ -65,6 +65,11 @@ including embedded or otherwise nonvisible content. Extract final archives and
 check the receiving service's matching filenames and paths; keep staff-only identity
 maps and audit records outside recipient bundles.
 
+When delivering personalized results, reconcile recipient-visible current values
+and status with the authoritative records and any accompanying import. If
+historical versions are retained, identify the current authoritative result and
+clearly mark earlier values as superseded without changing the preserved originals.
+
 ## Manuscript submission archives
 
 For manuscript source uploads, extract each delivered archive outside the checkout
