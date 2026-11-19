@@ -141,6 +141,12 @@ page/margins, with visual inspection of borderline pages. OOXML edits require
 package relationships/styles/sections as well as visible text; inherited cover
 headers can affect body pages even when old members remain unchanged.
 
+For a manual export with separate draft and delivery copies, name the exact
+source path, its revision or digest, and the designated output path. Include
+the directories when the copies share a filename. Before accepting the export,
+check that the file at the designated path shows the current content and that
+its cover and running headers match the intended delivery copy, where applicable.
+
 When concatenating or reordering PDFs for delivery, validate the final file's
 internal link annotations, named destinations, and relevant bookmarks against
 their intended output pages. Assembly can drop destinations or make duplicate
