@@ -33,6 +33,11 @@ adding helpers or recommending a different model or effort, read
   Follow applicable restrictions; do not interpret generic workflow authorization
   as permission to disregard a repository's agent-interaction policy. Honor an
   explicit user instruction that supersedes a local guideline.
+- Before merging or releasing, check the governing task and project records for
+  explicit human-review or maintainer-decision requirements beyond hosted checks.
+  Verify evidence of the required review or decision, or a documented exception
+  allowed by policy. Use existing confirmation when it satisfies the requirement.
+  Count model reviews only as technical evidence for these requirements.
 - Carry forward existing authorization. A full workflow request includes its
   documented outputs; “commit and push only,” “draft,” or “do not post” narrows
   them. Do not infer permission for another publication surface, access change,
