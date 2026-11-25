@@ -3359,6 +3359,279 @@ class EncounterLedgerTests(unittest.TestCase):
         self.assertIn("injectSteps", res_start)
         self.assertIn("systemMessage", res_start["injectSteps"][0])
 
+    def _antigravity_tool(
+        self,
+        state_dir: Path,
+        conv_id: str,
+        event: str,
+        command: str,
+        step_idx: int,
+        *,
+        mode: str = "enforce",
+    ):
+        return ledger.run_hook(
+            {
+                "conversationId": conv_id,
+                "workspacePaths": ["/tmp/test-repo"],
+                "hook_event_name": event,
+                "toolCall": {
+                    "id": f"tool-{step_idx}",
+                    "name": "run_command",
+                    "args": {"CommandLine": command},
+                },
+                "stepIdx": step_idx,
+            },
+            agent="antigravity",
+            mode=mode,
+            explicit_state_dir=str(state_dir),
+        )
+
+    def test_antigravity_comment_readback_by_id_clears_pending_write(self):
+        # Antigravity's PostToolUse contract omits tool_response, so by-ID
+        # comment readbacks must match the pending comment write via its
+        # repo- and kind-scoped fallback without weakening Codex/Claude.
+        cases = (
+            (
+                "gh pr view 153 --repo owner/repo --json state",
+                "gh api repos/owner/repo/issues/153/comments -F body=@summary.md",
+                "gh api repos/owner/repo/pulls/comments/999 --jq .id",
+                "gh api repos/other/repo/issues/comments/999 --jq .id",
+                "gh api repos/owner/repo/issues/comments/7177145596 --jq .id",
+            ),
+            (
+                "gh pr view 153 --repo owner/repo --json state",
+                "gh api repos/owner/repo/pulls/153/comments/77/replies -F body=@reply.md",
+                "gh api repos/owner/repo/issues/comments/999 --jq .id",
+                "gh api repos/other/repo/pulls/comments/999 --jq .id",
+                "gh api repos/owner/repo/pulls/comments/888 --jq .body",
+            ),
+        )
+        for idx, (preflight, write_cmd, wrong_kind, wrong_repo, good_readback) in enumerate(cases):
+            with self.subTest(write_cmd=write_cmd):
+                state_dir = Path(self.temporary.name) / f"ag_comment_{idx}"
+                conv_id = f"ag-comment-{idx}"
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 1)
+                self.assertEqual(
+                    self._antigravity_tool(state_dir, conv_id, "PreToolUse", write_cmd, 2),
+                    {"decision": "allow"},
+                )
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", write_cmd, 2)
+                # Wrong comment kind and wrong repo must not clear pending write.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", wrong_kind, 3)
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", wrong_repo, 4)
+                stop_payload = {
+                    "conversationId": conv_id,
+                    "workspacePaths": ["/tmp/test-repo"],
+                    "hook_event_name": "Stop",
+                    "executionNum": 1,
+                    "terminationReason": "NO_TOOL_CALL",
+                }
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    )["decision"],
+                    "continue",
+                )
+                # Matching same-repo, same-kind comment readback clears it.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", good_readback, 5)
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    ),
+                    {},
+                )
+
+    def test_antigravity_single_comment_readback_clears_only_one_pending_comment(self):
+        state_dir = Path(self.temporary.name) / "ag_two_comments"
+        conv_id = "ag-two-comments"
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", "gh pr view 153 --repo owner/repo", 1)
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", "gh pr view 157 --repo owner/repo", 2)
+        self._antigravity_tool(
+            state_dir, conv_id, "PostToolUse",
+            "gh api repos/owner/repo/issues/153/comments -F body=@a.md", 3,
+        )
+        self._antigravity_tool(
+            state_dir, conv_id, "PostToolUse",
+            "gh api repos/owner/repo/issues/157/comments -F body=@b.md", 4,
+        )
+        # First readback clears only one of the two pending comment writes.
+        self._antigravity_tool(
+            state_dir, conv_id, "PostToolUse",
+            "gh api repos/owner/repo/issues/comments/1001 --jq .id", 5,
+        )
+        stop_payload = {
+            "conversationId": conv_id,
+            "workspacePaths": ["/tmp/test-repo"],
+            "hook_event_name": "Stop",
+            "executionNum": 1,
+            "terminationReason": "NO_TOOL_CALL",
+        }
+        self.assertEqual(
+            ledger.run_hook(
+                stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+            )["decision"],
+            "continue",
+        )
+        # Second readback clears the remaining pending comment write.
+        self._antigravity_tool(
+            state_dir, conv_id, "PostToolUse",
+            "gh api repos/owner/repo/issues/comments/1002 --jq .id", 6,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+            ),
+            {},
+        )
+
+    def test_antigravity_pr_and_issue_create_readback_tracks_pending_count(self):
+        cases = (
+            (
+                "gh pr list --repo owner/repo",
+                "gh pr create --repo owner/repo --title one --body b",
+                "gh issue view 99 --repo owner/repo",
+                "gh pr view 101 --repo owner/repo",
+                "gh pr view 102 --repo owner/repo",
+            ),
+            (
+                "gh issue list --repo owner/repo",
+                "gh issue create --repo owner/repo --title one --body b",
+                "gh pr view 101 --repo owner/repo",
+                "gh issue view 201 --repo owner/repo",
+                "gh issue view 202 --repo owner/repo",
+            ),
+        )
+        for idx, (preflight, create_cmd, wrong_read, read_one, read_two) in enumerate(cases):
+            with self.subTest(create_cmd=create_cmd):
+                state_dir = Path(self.temporary.name) / f"ag_create_{idx}"
+                conv_id = f"ag-create-{idx}"
+                # Single create + readback in enforce mode.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 1)
+                self.assertEqual(
+                    self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 2),
+                    {"decision": "allow"},
+                )
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", create_cmd, 2)
+                stop_payload = {
+                    "conversationId": conv_id,
+                    "workspacePaths": ["/tmp/test-repo"],
+                    "hook_event_name": "Stop",
+                    "executionNum": 1,
+                    "terminationReason": "NO_TOOL_CALL",
+                }
+                # Wrong kind does not clear the create.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", wrong_read, 3)
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    )["decision"],
+                    "continue",
+                )
+                # Matching readback clears the create.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", read_one, 4)
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    ),
+                    {},
+                )
+
+                # Two overlapping creates (audit mode) require two separate readbacks.
+                conv_two = f"ag-create-two-{idx}"
+                stop_two = dict(stop_payload, conversationId=conv_two)
+                self._antigravity_tool(state_dir, conv_two, "PostToolUse", preflight, 10, mode="audit")
+                self._antigravity_tool(state_dir, conv_two, "PreToolUse", create_cmd, 11, mode="audit")
+                self._antigravity_tool(state_dir, conv_two, "PostToolUse", create_cmd, 11, mode="audit")
+                self._antigravity_tool(state_dir, conv_two, "PreToolUse", create_cmd, 12, mode="audit")
+                self._antigravity_tool(state_dir, conv_two, "PostToolUse", create_cmd, 12, mode="audit")
+                self._antigravity_tool(state_dir, conv_two, "PostToolUse", read_one, 13, mode="audit")
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_two, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    )["decision"],
+                    "continue",
+                )
+                self._antigravity_tool(state_dir, conv_two, "PostToolUse", read_two, 14, mode="audit")
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_two, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    ),
+                    {},
+                )
+
+    def test_connect_database_tolerates_wal_operational_error(self):
+        state_dir = Path(self.temporary.name) / "wal_fallback"
+        real_connect = ledger.sqlite3.connect
+        seen_pragmas: list[str] = []
+
+        class _WalErrorConnection:
+            def __init__(self, inner):
+                object.__setattr__(self, "_inner", inner)
+
+            def execute(self, sql, *args, **kwargs):
+                if sql.strip().upper().startswith("PRAGMA"):
+                    seen_pragmas.append(sql.strip())
+                if sql.strip().upper() == "PRAGMA JOURNAL_MODE=WAL":
+                    raise sqlite3.OperationalError("disk I/O error")
+                return self._inner.execute(sql, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def __setattr__(self, name, value):
+                setattr(self._inner, name, value)
+
+        with unittest.mock.patch.object(
+            ledger.sqlite3,
+            "connect",
+            side_effect=lambda *a, **kw: _WalErrorConnection(real_connect(*a, **kw)),
+        ):
+            connection = ledger.connect_database(str(state_dir))
+            try:
+                self.assertEqual(seen_pragmas[0], "PRAGMA busy_timeout=5000")
+                self.assertIn("PRAGMA journal_mode", seen_pragmas)
+                self.assertIn("PRAGMA journal_mode=WAL", seen_pragmas)
+            finally:
+                connection.close()
+
+    def test_command_hook_audit_mode_tolerates_sqlite_error_while_enforce_raises(self):
+        payload = json.dumps(
+            {
+                "conversationId": "ag-io-err",
+                "workspacePaths": ["/tmp/test-repo"],
+                "hook_event_name": "PreToolUse",
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}},
+                "stepIdx": 1,
+            }
+        )
+        parser = ledger.build_parser()
+        audit_args = parser.parse_args(
+            ["hook", "--agent", "antigravity", "--mode", "audit", "--event", "PreToolUse"]
+        )
+        enforce_args = parser.parse_args(
+            ["hook", "--agent", "antigravity", "--mode", "enforce", "--event", "PreToolUse"]
+        )
+        with unittest.mock.patch.object(
+            ledger, "run_hook", side_effect=sqlite3.OperationalError("disk I/O error")
+        ):
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with (
+                unittest.mock.patch.object(sys, "stdin", io.StringIO(payload)),
+                unittest.mock.patch.object(sys, "stdout", stdout_buf),
+                unittest.mock.patch.object(sys, "stderr", stderr_buf),
+            ):
+                rc = ledger._command_hook(audit_args)
+            self.assertEqual(rc, 0)
+            self.assertEqual(stdout_buf.getvalue().strip(), "{}")
+            self.assertIn("disk I/O error", stderr_buf.getvalue())
+
+            with (
+                unittest.mock.patch.object(sys, "stdin", io.StringIO(payload)),
+                self.assertRaises(sqlite3.OperationalError),
+            ):
+                ledger._command_hook(enforce_args)
+
     def test_antigravity_toolcall_id_correlation_and_continuation_active(self):
         state_dir = Path(self.temporary.name) / "antigravity_protojson_state"
         # Preflight list read enables gh pr create

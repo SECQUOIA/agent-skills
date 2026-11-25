@@ -399,10 +399,18 @@ def connect_database(explicit_state_dir: str | None = None) -> sqlite3.Connectio
     directory = state_directory(explicit_state_dir)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     database = directory / "encounters.sqlite3"
-    connection = sqlite3.connect(database, timeout=2)
+    connection = sqlite3.connect(database, timeout=5)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("PRAGMA busy_timeout=2000")
+    connection.execute("PRAGMA busy_timeout=5000")
+    mode_row = connection.execute("PRAGMA journal_mode").fetchone()
+    current_mode = str(mode_row[0]).lower() if mode_row else ""
+    if current_mode != "wal":
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            # Fall back to SQLite's existing journal mode on filesystems or
+            # concurrent hook bursts where switching to WAL hits disk I/O or lock errors.
+            pass
     connection.executescript("""
         CREATE TABLE IF NOT EXISTS encounters (
             id INTEGER PRIMARY KEY,
@@ -3337,9 +3345,9 @@ _COMMENT_ANCHORS = {
 
 
 def _created_comment_readback_keys(
-    payload: dict[str, Any], operation: GhOperation
+    payload: dict[str, Any], operation: GhOperation, *, agent: str = ""
 ) -> str:
-    """Key of the comment a successful write created, read from its response.
+    """Key of the comment or created object a successful write produced.
 
     The prescribed readback of a new comment is the endpoint of the comment itself
     (issues/comments/{id} or pulls/comments/{id}), which carries no issue or
@@ -3347,23 +3355,60 @@ def _created_comment_readback_keys(
     id the write returned. Prefer the html_url anchor, then the first top-level
     "id" field, then a bare integer (such as --jq .id output). Ambiguous
     responses yield nothing rather than a guess.
+
+    Antigravity's PostToolUse hook contract omits ``tool_response`` entirely, so
+    neither comment IDs nor newly created PR/issue numbers can be parsed from
+    its hook payload. For Antigravity when ``tool_response`` is absent, record
+    a repo- and kind-scoped fallback token (``:any``) consumed at most once per
+    subsequent matching readback command.
     """
     kind = operation.created_comment_kind
-    if not kind:
-        return ""
-    text = _bounded_tool_response_text(payload).replace("\\/", "/")
-    anchors = set(_COMMENT_ANCHORS[kind].findall(text))
-    if len(anchors) == 1:
-        comment_id = next(iter(anchors))
-    else:
-        first_id = re.search(r'"id"\s*:\s*(\d+)', text)
-        if first_id:
-            comment_id = first_id.group(1)
-        elif re.fullmatch(r"\s*\d+\s*", text or " "):
-            comment_id = text.strip()
+    if kind:
+        text = _bounded_tool_response_text(payload).replace("\\/", "/")
+        anchors = set(_COMMENT_ANCHORS[kind].findall(text))
+        if len(anchors) == 1:
+            comment_id = next(iter(anchors))
         else:
-            return ""
-    return f"{operation.repo_key}:{kind}-comment:id:{comment_id}"
+            first_id = re.search(r'"id"\s*:\s*(\d+)', text)
+            if first_id:
+                comment_id = first_id.group(1)
+            elif re.fullmatch(r"\s*\d+\s*", text or " "):
+                comment_id = text.strip()
+            else:
+                comment_id = ""
+        if comment_id:
+            return f"{operation.repo_key}:{kind}-comment:id:{comment_id}"
+        if agent == "antigravity" and payload.get("tool_response") is None:
+            return f"{operation.repo_key}:{kind}-comment:any"
+        return ""
+    create_group = _creation_group(operation)
+    if (
+        create_group is not None
+        and agent == "antigravity"
+        and payload.get("tool_response") is None
+    ):
+        target_kind = "pull" if create_group == "pr" else "issue"
+        return f"{operation.repo_key}:{target_kind}:any"
+    return ""
+
+
+def _matches_fallback_readback(
+    pending_repo_key: str, accepted_keys: set[str], read: GhOperation
+) -> bool:
+    if read.repo_key != pending_repo_key:
+        return False
+    read_keys = _equivalent_workflow_keys(read.workflow_key)
+    for suffix, prefix in (
+        ("issue-comment:any", "issue-comment:id:"),
+        ("review-comment:any", "review-comment:id:"),
+        ("pull:any", "pull:number:"),
+        ("issue:any", "issue:number:"),
+    ):
+        if f"{pending_repo_key}:{suffix}" in accepted_keys and any(
+            key.startswith(f"{pending_repo_key}:{prefix}") for key in read_keys
+        ):
+            return True
+    return False
 
 
 def _creation_group(operation: GhOperation) -> str | None:
@@ -3622,6 +3667,7 @@ def _increment_create_attempt(
     session_id: str,
     turn_id: str,
     operation: GhOperation,
+    readback_keys: str | None = None,
 ) -> None:
     row = _activity(connection, session_id, turn_id, operation.workflow_key)
     pending_count = int(row["pending_count"]) if row is not None else 0
@@ -3638,6 +3684,7 @@ def _increment_create_attempt(
         preflight_seen=0,
         pending_write=1,
         pending_summary=operation.summary,
+        readback_keys=readback_keys,
     )
     connection.execute(
         """
@@ -4468,7 +4515,48 @@ def _post_tool_use(
                         preflight_seen=1,
                     )
 
-        for pending in pending_before:
+        def _record_readback_cleared(pending_row: sqlite3.Row) -> None:
+            pending_operation = GhOperation(
+                kind="write",
+                workflow_key=pending_row["workflow_key"],
+                workflow_label=pending_row["workflow_label"],
+                repo_key=pending_row["repo_key"],
+                summary=pending_row["pending_summary"],
+            )
+            if (
+                _creation_group(pending_operation) is not None
+                and int(pending_row["pending_count"] or 0) > 1
+            ):
+                _consume_create_attempt(
+                    connection,
+                    session_id=session_id,
+                    turn_id=str(pending_row["turn_id"]),
+                    operation=pending_operation,
+                )
+            else:
+                _upsert_activity(
+                    connection,
+                    session_id=session_id,
+                    turn_id=str(pending_row["turn_id"]),
+                    operation=pending_operation,
+                    pending_write=0,
+                    pending_summary="",
+                    readback_keys="",
+                )
+            record_encounter(
+                connection,
+                rule_id="GH-WRITE-READBACK-001",
+                workflow_id=pending_row["workflow_key"],
+                workflow_label=pending_row["workflow_label"],
+                agent=agent,
+                outcome="passed",
+                revision=revision,
+                detail="Separate post-write readback observed.",
+                **_payload_runtime(payload),
+            )
+
+        exact_matched_pending_indexes: set[int] = set()
+        for pending_idx, pending in enumerate(pending_before):
             pending_key = str(pending["workflow_key"])
             accepted_keys = set(_equivalent_workflow_keys(pending_key))
             accepted_keys.update(str(pending["readback_keys"] or "").split())
@@ -4487,40 +4575,43 @@ def _post_tool_use(
                 None,
             )
             if matching_read:
-                pending_operation = GhOperation(
-                    kind="write",
-                    workflow_key=pending["workflow_key"],
-                    workflow_label=pending["workflow_label"],
-                    repo_key=pending["repo_key"],
-                    summary=pending["pending_summary"],
-                )
-                _upsert_activity(
-                    connection,
-                    session_id=session_id,
-                    turn_id=str(pending["turn_id"]),
-                    operation=pending_operation,
-                    pending_write=0,
-                    pending_summary="",
-                )
-                record_encounter(
-                    connection,
-                    rule_id="GH-WRITE-READBACK-001",
-                    workflow_id=pending["workflow_key"],
-                    workflow_label=pending["workflow_label"],
-                    agent=agent,
-                    outcome="passed",
-                    revision=revision,
-                    detail="Separate post-write readback observed.",
-                    **_payload_runtime(payload),
-                )
+                exact_matched_pending_indexes.add(pending_idx)
+                _record_readback_cleared(pending)
+
+        consumed_fallback_reads: set[int] = set()
+        for pending_idx, pending in enumerate(pending_before):
+            if pending_idx in exact_matched_pending_indexes:
+                continue
+            accepted_keys = set(str(pending["readback_keys"] or "").split())
+            if not accepted_keys:
+                continue
+            pending_repo_key = str(pending["repo_key"])
+            matched_read_idx = next(
+                (
+                    read_idx
+                    for read_idx, read in enumerate(reads)
+                    if read_idx not in consumed_fallback_reads
+                    and _matches_fallback_readback(
+                        pending_repo_key, accepted_keys, read
+                    )
+                ),
+                None,
+            )
+            if matched_read_idx is not None:
+                consumed_fallback_reads.add(matched_read_idx)
+                _record_readback_cleared(pending)
 
         for write in writes:
+            readback_keys = _created_comment_readback_keys(
+                payload, write, agent=agent
+            )
             if _creation_group(write) is not None and not has_tool_mapping:
                 _increment_create_attempt(
                     connection,
                     session_id=session_id,
                     turn_id=turn_id,
                     operation=write,
+                    readback_keys=readback_keys,
                 )
             else:
                 _upsert_activity(
@@ -4531,7 +4622,7 @@ def _post_tool_use(
                     preflight_seen=0,
                     pending_write=1,
                     pending_summary=write.summary,
-                    readback_keys=_created_comment_readback_keys(payload, write),
+                    readback_keys=readback_keys,
                 )
         if creation_writes:
             _mark_tool_event_completed(connection, session_id, tool_use_id)
@@ -5284,12 +5375,20 @@ def _command_hook(args: argparse.Namespace) -> int:
         return 1
     if getattr(args, "event", None):
         payload.setdefault("hook_event_name", args.event)
-    output = run_hook(
-        payload,
-        agent=args.agent,
-        mode=args.mode,
-        explicit_state_dir=args.state_dir,
-    )
+    try:
+        output = run_hook(
+            payload,
+            agent=args.agent,
+            mode=args.mode,
+            explicit_state_dir=args.state_dir,
+        )
+    except sqlite3.OperationalError as error:
+        if args.mode != "audit":
+            raise
+        print(f"encounter ledger audit skipped ({error})", file=sys.stderr)
+        if args.agent == "antigravity":
+            print("{}")
+        return 0
     if output is not None:
         print(json.dumps(output, separators=(",", ":")))
     elif args.agent == "antigravity":
