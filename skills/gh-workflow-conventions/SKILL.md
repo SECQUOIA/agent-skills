@@ -42,6 +42,9 @@ adding helpers or recommending a different model or effort, read
   documented outputs; “commit and push only,” “draft,” or “do not post” narrows
   them. Do not infer permission for another publication surface, access change,
   destructive cleanup, or an edit to published history.
+- For material with a restricted audience, apply the
+  [recipient and history checks](references/github-writes.md#restricted-audiences)
+  before publishing files, review details, or related Git commits.
 - Before sending private material to an external model or reviewer service,
   check that existing authorization covers that destination and payload.
   Permission for repository writes alone does not establish that scope. Reuse

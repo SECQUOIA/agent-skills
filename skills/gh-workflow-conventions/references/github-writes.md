@@ -26,6 +26,22 @@ authorize changing access or substituting an unverified login. Bind named people
 to confirmed accounts before invitations, assignments, or mentions. Verify any
 authorized invitation's permissions and distinguish pending from active access.
 
+## Restricted audiences
+
+For restricted material, verify who can read each destination before pushing,
+posting, or attaching it. Check the source repository or fork and the PR
+repository when they differ. Verify access independently of draft status,
+branch name, and repository visibility. Reuse the existing PR when authorization
+and verified access cover the new material. Share on each surface only what is
+cleared for its audience. Retain restricted files and revealing review details
+in a durable local location while access is uncertain.
+
+Before pushing to the wider audience, inspect the outgoing commit range against
+the verified destination, including intermediate file versions and commit
+messages. A file removed at the tip can still be read in earlier commits.
+If the history contains restricted material, preserve it locally and assemble
+the cleared changes on a branch from verified remote history.
+
 ## Precondition → write → readback
 
 When workers or concurrent invocations share a target, establish the single
