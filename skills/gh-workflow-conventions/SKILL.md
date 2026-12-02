@@ -117,10 +117,14 @@ Run bundled helpers with `python3 -B`:
 ## Handoff
 
 Report the result, material evidence, and remaining gates concisely.
-GitHub text, including drafts for the user to post, should explain the change or
-finding in the maintainer's voice; keep agent mechanics out unless they affect
-reproducibility. Do not claim completion while required current-head checks remain
-unverified. Apply the
+External text and ready-to-send drafts for the user (GitHub, chat, or email)
+should explain the change or finding in the maintainer's voice; keep agent
+mechanics and AI jargon out unless they affect reproducibility. Before drafting
+an announcement that directs recipients to a PR, branch, or remote artifact,
+verify that the referenced files are already pushed and visible there; if they
+remain local, publish them when authorized or mark publication as pending inside
+the draft itself. Do not claim completion while required current-head checks
+remain unverified. Apply the
 [published-PR completion gate](references/ci-and-checks.md) before delivering code
 changes; an individual watch timeout does not complete the workflow. Report each
 target independently when a request names several objects.
