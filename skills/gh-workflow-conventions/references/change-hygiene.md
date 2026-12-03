@@ -77,6 +77,12 @@ unpaired or mismatched copies and sibling run evidence. Check for live use from
 a context that can see the relevant jobs. Recheck the resolved target and the
 verified state of both copies immediately before removing the expanded copy.
 
+For cleanup intended to recover disk space, measure allocated bytes on the
+affected filesystem. Count each device/inode pair once. File data with a hard
+link outside the cleanup set stays allocated, so preserve recorded hard-link
+aliases that offer no recovery. Verify free space on the target filesystem after
+cleanup.
+
 For bulk branch cleanup, inventory live remote refs, cached tracking refs,
 worktrees, and open-PR head/base branches separately. Protect default, protected,
 checked-out, and open-PR refs. Require ancestry into a retained ref or established
