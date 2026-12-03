@@ -206,6 +206,7 @@ GH_VALUE_FLAGS = FLAGS_WITH_VALUES | {
     "--tag",
     "--target",
     "--visibility",
+    "--workflow",
     "-A",
     "-B",
     "-L",
@@ -246,8 +247,11 @@ GH_ACTION_VALUE_FLAGS = {
     ("pr", "reopen"): {"-c"},
     ("repo", "create"): {"-d", "-h"},
     ("repo", "edit"): {"-d", "-h"},
+    ("run", "list"): {"-w"},
     ("run", "rerun"): {"-j"},
     ("run", "view"): {"-j"},
+    ("workflow", "run"): {"-r"},
+    ("workflow", "view"): {"-r"},
 }
 
 
@@ -259,10 +263,13 @@ class GhOperation:
     repo_key: str
     summary: str
     read_eligible: bool = False
-    # "issue" or "review" when the write creates a comment whose id the
+    # "issue" or "review" when the write creates one comment whose id the
     # response reveals; the readback rule then also accepts a read of that
     # comment by id (repos/{o}/{r}/issues/comments/{id} or pulls/comments/{id}).
     created_comment_kind: str = ""
+    # True for workflow dispatches (gh workflow run / POST .../dispatches), which
+    # return HTTP 204 without a run ID and verify via workflow/repo run reads.
+    workflow_dispatch: bool = False
 
 
 def utc_now() -> datetime:
@@ -3109,6 +3116,8 @@ def _operation_has_dynamic_scope(tokens: list[str]) -> bool:
                 )
             )
         return False
+    if group == "run" and action == "list":
+        return _dynamic_shell_value(_flag_value(tokens, "--workflow", "-w"))
     return _dynamic_shell_value(_immediate_target(tokens, group, action))
 
 
@@ -3200,6 +3209,53 @@ def _repo_and_target(
         if run_match:
             repo, run_id = run_match.groups()
             return repo, f"run:{_target_digest(run_id)}", f"{repo}:run:{run_id}"
+        if kind == "read":
+            runs_list_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/actions/runs$", normalized_endpoint
+            )
+            if runs_list_match:
+                repo = runs_list_match.group(1)
+                return repo, "run:list", f"{repo}:run:list"
+            workflows_list_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/actions/workflows$", normalized_endpoint
+            )
+            if workflows_list_match:
+                repo = workflows_list_match.group(1)
+                return repo, "workflow:list", f"{repo}:workflow:list"
+            workflow_runs_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/actions/workflows/([^/]+)/runs$",
+                normalized_endpoint,
+            )
+            if workflow_runs_match:
+                repo, workflow_id = workflow_runs_match.groups()
+                return (
+                    repo,
+                    f"workflow-runs:{_target_digest(workflow_id)}",
+                    f"{repo}:workflow:{workflow_id}:runs",
+                )
+            workflow_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/actions/workflows/([^/]+)$",
+                normalized_endpoint,
+            )
+            if workflow_match:
+                repo, workflow_id = workflow_match.groups()
+                return (
+                    repo,
+                    f"workflow:{_target_digest(workflow_id)}",
+                    f"{repo}:workflow:{workflow_id}",
+                )
+        elif kind == "write":
+            workflow_write_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/actions/workflows/([^/]+)/(?:dispatches|enable|disable)$",
+                normalized_endpoint,
+            )
+            if workflow_write_match:
+                repo, workflow_id = workflow_write_match.groups()
+                return (
+                    repo,
+                    f"workflow:{_target_digest(workflow_id)}",
+                    f"{repo}:workflow:{workflow_id}",
+                )
         collection_match = re.search(
             r"(?:^|/)repos/([^/]+/[^/]+)/(pulls|issues)$", normalized_endpoint
         )
@@ -3223,6 +3279,16 @@ def _repo_and_target(
             f"{repo}:api:{category}",
         )
 
+    if group == "run" and action == "list":
+        workflow_filter = _flag_value(tokens, "--workflow", "-w")
+        if workflow_filter:
+            if _dynamic_shell_value(workflow_filter):
+                return repo, "dynamic:workflow", f"{repo}:workflow:dynamic target"
+            return (
+                repo,
+                f"workflow-runs:{_target_digest(workflow_filter)}",
+                f"{repo}:workflow:{workflow_filter}:runs",
+            )
     target = _immediate_target(tokens, group, action)
     if _dynamic_shell_value(target):
         return repo, f"dynamic:{group}", f"{repo}:{group}:dynamic target"
@@ -3319,9 +3385,33 @@ def classify_gh_operations(command: str, cwd: str) -> list[GhOperation]:
                     if kind == "write"
                     else ""
                 ),
+                workflow_dispatch=(
+                    _is_workflow_dispatch(tokens, group, action, target)
+                    if kind == "write"
+                    else False
+                ),
             )
         )
     return operations
+
+
+def _is_workflow_dispatch(
+    tokens: list[str], group: str, action: str, target: str
+) -> bool:
+    if re.fullmatch(r"workflow:[0-9a-f]{20}", target) is None:
+        return False
+    if group == "workflow" and action == "run":
+        return True
+    if group != "api":
+        return False
+    endpoint = _api_endpoint(tokens).split("?", 1)[0].strip("/")
+    return (
+        re.search(
+            r"(?:^|/)repos/[^/]+/[^/]+/actions/workflows/[^/]+/dispatches$",
+            endpoint,
+        )
+        is not None
+    )
 
 
 def _created_comment_kind(tokens: list[str], group: str, action: str) -> str:
@@ -3389,7 +3479,21 @@ def _created_comment_readback_keys(
     ):
         target_kind = "pull" if create_group == "pr" else "issue"
         return f"{operation.repo_key}:{target_kind}:any"
-    return ""
+    return _static_workflow_readback_keys(operation)
+
+
+def _static_workflow_readback_keys(operation: GhOperation) -> str:
+    workflow_match = _CONCRETE_WORKFLOW_KEY.match(operation.workflow_key)
+    if workflow_match is None:
+        return ""
+    prefix, digest = workflow_match.group("prefix", "digest")
+    if operation.workflow_dispatch:
+        return (
+            f"{prefix}:workflow-runs:{digest} "
+            f"{prefix}:run:list "
+            f"{prefix}:run:any"
+        )
+    return f"{prefix}:workflow:list"
 
 
 def _matches_fallback_readback(
@@ -3408,6 +3512,11 @@ def _matches_fallback_readback(
             key.startswith(f"{pending_repo_key}:{prefix}") for key in read_keys
         ):
             return True
+    if (
+        f"{pending_repo_key}:run:any" in accepted_keys
+        and _CONCRETE_RUN_KEY.match(read.workflow_key) is not None
+    ):
+        return True
     return False
 
 
@@ -3542,6 +3651,9 @@ _NUMBERED_TARGET_KEY = re.compile(
 )
 _JOB_RUN_KEY = re.compile(r"^(?P<prefix>github:[^:]+:[^:]+):run:job:[0-9a-f]{20}$")
 _CONCRETE_RUN_KEY = re.compile(r"^(?P<prefix>github:[^:]+:[^:]+):run:[0-9a-f]{20}$")
+_CONCRETE_WORKFLOW_KEY = re.compile(
+    r"^(?P<prefix>github:[^:]+:[^:]+):workflow:(?P<digest>[0-9a-f]{20})$"
+)
 
 
 def _equivalent_workflow_keys(workflow_key: str) -> tuple[str, ...]:
@@ -3573,11 +3685,25 @@ def _preflight_seen(
     session_id: str,
     turn_id: str,
     workflow_key: str,
+    *,
+    workflow_dispatch: bool = False,
 ) -> bool:
     for key in _equivalent_workflow_keys(workflow_key):
         row = _activity(connection, session_id, turn_id, key)
         if row is not None and row["preflight_seen"]:
             return True
+    workflow_match = _CONCRETE_WORKFLOW_KEY.match(workflow_key)
+    if workflow_match is not None:
+        prefix, digest = workflow_match.group("prefix", "digest")
+        candidate_keys = [f"{prefix}:workflow:list"]
+        if workflow_dispatch:
+            candidate_keys.extend(
+                (f"{prefix}:workflow-runs:{digest}", f"{prefix}:run:list")
+            )
+        for key in candidate_keys:
+            row = _activity(connection, session_id, turn_id, key)
+            if row is not None and row["preflight_seen"]:
+                return True
     job_match = _JOB_RUN_KEY.match(workflow_key)
     if job_match is not None:
         prefix = job_match.group("prefix")
@@ -4310,7 +4436,13 @@ def _pre_tool_use(
         violations = [
             op
             for op in writes
-            if not _preflight_seen(connection, session_id, turn_id, op.workflow_key)
+            if not _preflight_seen(
+                connection,
+                session_id,
+                turn_id,
+                op.workflow_key,
+                workflow_dispatch=op.workflow_dispatch,
+            )
         ]
         denied = mode == "enforce" and bool(violations)
         outcome = "prevented" if denied else "escaped"
@@ -4357,6 +4489,8 @@ def _pre_tool_use(
                         preflight_seen=0,
                         pending_write=1,
                         pending_summary=operation.summary,
+                        readback_keys=_static_workflow_readback_keys(operation)
+                        or None,
                     )
     if not violations:
         if agent == "antigravity":
@@ -4453,6 +4587,7 @@ def _post_tool_use(
                         preflight_seen=0,
                         pending_write=1,
                         pending_summary=write.summary,
+                        readback_keys=_static_workflow_readback_keys(write) or None,
                     )
             labels = sorted({write.workflow_label for write in writes})
             if creation_writes:
