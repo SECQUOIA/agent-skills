@@ -1,6 +1,6 @@
 # Client settings for resource allocation
 
-Reviewed 2026-11-14 (Antigravity controls updated 2026-12-03). Read when translating a workload tier from
+Reviewed 2026-11-14 (Codex and Antigravity controls updated 2026-12-03). Read when translating a workload tier from
 [resource allocation](resource-allocation.md) into an available client setting.
 These are candidate starting points, not measured SECQUOIA optima or minimum
 requirements. Preserve explicit user model/effort choices; this mapping does not
@@ -43,6 +43,17 @@ Use the active session's reported capacity and counting convention. The reviewed
 runtime reported four total slots including the primary; that is an observation,
 not a portable default. A terminal binary may differ from the interactive client;
 check the client that will actually execute the request, not only the one on PATH.
+
+For headless `codex exec` reviews or other read-only assignments, pass an
+explicit `-s read-only` sandbox flag and inspect the startup banner's reported
+`sandbox:` and `approval:` lines rather than relying on a prose "do not modify
+files" instruction or client defaults. On 2026-10-26 (`codex-cli 0.164.0`, still
+current on 2026-12-03), omitting `-s` in a trusted repository started with
+`approval: never` and `sandbox: workspace-write [workdir, /tmp, $TMPDIR]`. Never
+pass `--dangerously-bypass-approvals-and-sandbox` or `-s danger-full-access` for
+a read-only review; if a check requires writable caches or elevated execution,
+run that check in the coordinator's authorized environment or report the
+read-only verification limit separately.
 
 ## Claude Code controls
 
