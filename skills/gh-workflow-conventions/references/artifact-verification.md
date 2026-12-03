@@ -147,6 +147,14 @@ the directories when the copies share a filename. Before accepting the export,
 check that the file at the designated path shows the current content and that
 its cover and running headers match the intended delivery copy, where applicable.
 
+When a native PDF export stalls, consider revising the last accepted tagged PDF
+only when the authorized delivery permits a derived copy and the prior PDF can
+be tied to the pre-edit master. Account for the entire master delta and map the
+intended edits to rendered regions and semantic structure. Compare untouched
+pages and preserved reading order, tags, links, and embedded content with the
+prior rendition. Apply the publication content-leak checks below and record the
+original export and subsequent edits in the handoff.
+
 When concatenating or reordering PDFs for delivery, validate the final file's
 internal link annotations, named destinations, and relevant bookmarks against
 their intended output pages. Assembly can drop destinations or make duplicate
