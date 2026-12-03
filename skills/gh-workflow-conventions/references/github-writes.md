@@ -18,7 +18,9 @@ its own triage evidence comment), full invocation includes that documented updat
 only after matching ownership and identity. This is not permission to rewrite
 arbitrary earlier comments/reviews. Updating a tracker checkbox also edits existing
 text and requires that scope; a coordination request alone does not authorize
-rewriting history.
+rewriting history. When checkbox updates are authorized, tick only items
+satisfied as written; leave partial or narrower work unchecked and record it
+separately rather than rewriting an item's criteria to mark it done.
 
 Permission to attach an artifact to a named object does not authorize a second
 public host, gist, release, or repository. A rejected review request does not
