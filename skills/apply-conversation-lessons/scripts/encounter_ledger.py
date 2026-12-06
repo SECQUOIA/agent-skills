@@ -2871,6 +2871,16 @@ def _target_digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:20]
 
 
+GRAPHQL_NODE_ID_FIELDS = (
+    "pullRequestId",
+    "issueId",
+    "subjectId",
+    "repositoryId",
+    "threadId",
+    "id",
+)
+
+
 def _graphql_bound_target_fields(tokens: list[str], cwd: str | None) -> set[str]:
     queries = _graphql_query_texts(tokens, cwd)
     if len(queries) != 1 or not queries[0][1]:
@@ -2887,13 +2897,7 @@ def _graphql_bound_target_fields(tokens: list[str], cwd: str | None) -> set[str]
     operation_text = _graphql_operation_text(query)
     bound_fields = {
         key
-        for key in {
-            "pullRequestId",
-            "issueId",
-            "subjectId",
-            "repositoryId",
-            "id",
-        }
+        for key in GRAPHQL_NODE_ID_FIELDS
         if re.search(rf"\b{re.escape(key)}\s*:\s*\${re.escape(key)}\b", operation_text)
     }
     repository_call = re.search(
@@ -2972,7 +2976,7 @@ def _graphql_node_target(tokens: list[str], cwd: str | None) -> str | None:
         return None
     targets = set()
     for index, key in enumerate(lexemes[:-2]):
-        if key not in {"pullRequestId", "issueId", "subjectId", "repositoryId", "id"}:
+        if key not in GRAPHQL_NODE_ID_FIELDS:
             continue
         if lexemes[index + 1] != ":":
             continue
@@ -3108,11 +3112,7 @@ def _operation_has_dynamic_scope(tokens: list[str]) -> bool:
                     "owner",
                     "name",
                     "number",
-                    "pullRequestId",
-                    "issueId",
-                    "subjectId",
-                    "repositoryId",
-                    "id",
+                    *GRAPHQL_NODE_ID_FIELDS,
                 )
             )
         return False
@@ -3256,6 +3256,21 @@ def _repo_and_target(
                     f"workflow:{_target_digest(workflow_id)}",
                     f"{repo}:workflow:{workflow_id}",
                 )
+        git_ref_match = re.search(
+            r"(?:^|/)repos/([^/]+/[^/]+)/git/refs?/(.+)$", normalized_endpoint
+        )
+        if not git_ref_match and kind == "read":
+            git_ref_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/git/matching-refs/(.+)$",
+                normalized_endpoint,
+            )
+        if git_ref_match:
+            repo, git_ref = git_ref_match.groups()
+            return (
+                repo,
+                f"git-ref:{_target_digest(git_ref)}",
+                f"{repo}:git/ref/{git_ref}",
+            )
         collection_match = re.search(
             r"(?:^|/)repos/([^/]+/[^/]+)/(pulls|issues)$", normalized_endpoint
         )

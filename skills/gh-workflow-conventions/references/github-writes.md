@@ -68,9 +68,12 @@ read, payload transformation, and write in one pipeline. Reuse a successful read
 query with new variables rather than changing its shape during verification.
 
 For hook-tracked writes, use a numbered per-target read such as `gh pr view`,
-`gh issue view`, or the exact-object REST endpoint. A batched GraphQL read can
-verify live state while the hook records an opaque target. If that triggers an
-unverified-write alert, reread the exact object before handoff or retry.
+`gh issue view`, or the exact-object REST endpoint (including `git/ref/<ref>` or
+`git/matching-refs/<ref>` for REST `git/refs/<ref>` changes). Pair single-node
+GraphQL mutations such as `resolveReviewThread` one per call with `node(id: ...)`
+preflight and readback. A batched GraphQL read can verify live state while the
+hook records an opaque target. If that triggers an unverified-write alert,
+reread the exact object before handoff or retry.
 
 If transport fails after dispatch, the outcome is ambiguous: read the exact object
 or idempotency marker before retrying. If applied, continue verification; if

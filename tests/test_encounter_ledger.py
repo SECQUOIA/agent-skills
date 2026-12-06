@@ -4380,6 +4380,161 @@ class EncounterLedgerTests(unittest.TestCase):
             {},
         )
 
+    def test_git_ref_singular_and_plural_endpoints_pair_for_preflight_and_readback(
+        self,
+    ):
+        valid_sequences = (
+            (
+                "gh api repos/owner/repo/git/ref/heads/review-base/wp1",
+                "gh api -X DELETE repos/owner/repo/git/refs/heads/review-base/wp1",
+                "gh api repos/owner/repo/git/matching-refs/heads/review-base/wp1",
+            ),
+            (
+                "gh api repos/owner/repo/git/ref/heads/feature/demo",
+                "gh api -X PATCH repos/owner/repo/git/refs/heads/feature/demo -f sha=abc123",
+                "gh api repos/owner/repo/git/ref/heads/feature/demo",
+            ),
+            (
+                "gh api repos/owner/repo/git/matching-refs/tags/v1.0.0",
+                "gh api -X DELETE repos/owner/repo/git/refs/tags/v1.0.0",
+                "gh api repos/owner/repo/git/matching-refs/tags/v1.0.0",
+            ),
+        )
+        for seq_idx, (preflight_cmd, write_cmd, readback_cmd) in enumerate(
+            valid_sequences
+        ):
+            for agent in ("codex", "claude", "antigravity"):
+                with self.subTest(seq=seq_idx, agent=agent):
+                    state_dir = str(
+                        Path(self.state_dir) / f"git-ref-{seq_idx}-{agent}"
+                    )
+                    if agent == "antigravity":
+                        def _payload(event, cmd="", step=1):
+                            p = {
+                                "session_id": "agy-gitref-session",
+                                "cwd": "/tmp",
+                                "hook_event_name": event,
+                                "stepIdx": step,
+                            }
+                            if cmd:
+                                p["toolCall"] = {
+                                    "id": f"toolu_{step}",
+                                    "name": "run_command",
+                                    "args": {"CommandLine": cmd},
+                                }
+                            return p
+                    elif agent == "claude":
+                        def _payload(event, cmd="", step=1):
+                            response = (
+                                CLAUDE_BASH_OK if event == "PostToolUse" else None
+                            )
+                            return claude_payload(
+                                event, cmd, response, tool_use_id=f"toolu_{step}"
+                            )
+                    else:
+                        def _payload(event, cmd="", step=1):
+                            response = (
+                                {"exit_code": 0, "stdout": ""}
+                                if event == "PostToolUse"
+                                else None
+                            )
+                            return hook_payload(event, cmd, response)
+
+                    ledger.run_hook(
+                        _payload("PreToolUse", preflight_cmd, step=1),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    ledger.run_hook(
+                        _payload("PostToolUse", preflight_cmd, step=1),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    write_decision = ledger.run_hook(
+                        _payload("PreToolUse", write_cmd, step=2),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    if agent == "antigravity":
+                        self.assertEqual(write_decision, {"decision": "allow"})
+                    else:
+                        self.assertIsNone(write_decision)
+                    ledger.run_hook(
+                        _payload("PostToolUse", write_cmd, step=2),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    ledger.run_hook(
+                        _payload("PreToolUse", readback_cmd, step=3),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    ledger.run_hook(
+                        _payload("PostToolUse", readback_cmd, step=3),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    stop_decision = ledger.run_hook(
+                        _payload("Stop", step=4),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    self.assertEqual(stop_decision, {})
+
+        # Mismatched refs, prefix reads, cross-namespace refs, collection creates,
+        # dynamic endpoints, and non-read matching-refs must not match.
+        mismatch_cases = (
+            (
+                "gh api repos/owner/repo/git/matching-refs/heads/foo",
+                "gh api -X DELETE repos/owner/repo/git/refs/heads/foobar",
+            ),
+            (
+                "gh api repos/owner/repo/git/matching-refs/heads",
+                "gh api -X DELETE repos/owner/repo/git/refs/heads/foo",
+            ),
+            (
+                "gh api repos/owner/repo/git/ref/tags/v1",
+                "gh api -X DELETE repos/owner/repo/git/refs/heads/v1",
+            ),
+            (
+                "gh api repos/owner/repo/git/ref/heads/foo",
+                "gh api -X POST repos/owner/repo/git/refs -f ref=refs/heads/foo -f sha=abc",
+            ),
+            (
+                "gh api repos/owner/repo/git/ref/heads/foo",
+                "gh api -X DELETE repos/owner/repo/git/matching-refs/heads/foo",
+            ),
+            (
+                "gh api repos/owner/repo/git/ref/heads/foo",
+                'gh api -X DELETE "repos/owner/repo/git/refs/heads/$BRANCH"',
+            ),
+        )
+        for idx, (read_cmd, write_cmd) in enumerate(mismatch_cases):
+            with self.subTest(mismatch=idx, write=write_cmd):
+                mismatch_state = str(Path(self.state_dir) / f"git-ref-mismatch-{idx}")
+                ledger.run_hook(
+                    hook_payload("PostToolUse", read_cmd, {"exit_code": 0}),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=mismatch_state,
+                )
+                denied = ledger.run_hook(
+                    hook_payload("PreToolUse", write_cmd),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=mismatch_state,
+                )
+                self.assertEqual(
+                    denied["hookSpecificOutput"]["permissionDecision"], "deny"
+                )
+
 
 def claude_payload(event: str, command: str = "", response=None, **extra):
     """A payload in the exact shape Claude Code v2.1.x sends: no turn_id, and
