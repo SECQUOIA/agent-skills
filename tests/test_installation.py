@@ -744,6 +744,39 @@ class InstallationTests(unittest.TestCase):
         )
         self.assertFalse(copied_cache.exists())
 
+    def test_lit_email_installation_validation_and_preservation(self):
+        lit_skill = self.repo / "skills" / "literature"
+        lit_skill.mkdir(parents=True)
+        (lit_skill / "SKILL.md").write_text(
+            "---\nname: literature\ndescription: Test literature skill.\n---\n",
+            encoding="utf-8",
+        )
+        # Plain install without --lit-email emits a helpful notice when unconfigured.
+        first = self.run_script("install")
+        self.assertIn("Literature note: no scholarly API contact email configured.", first.stdout)
+        email_file = self.home / ".config" / "lit" / "contact-email"
+        self.assertFalse(email_file.exists())
+
+        # Invalid --lit-email fails before mutating config.
+        bad = self.run_script("install", "--lit-email", "not-an-email", expected=1)
+        self.assertIn("Invalid --lit-email", bad.stderr)
+        self.assertFalse(email_file.exists())
+
+        # Valid --lit-email writes ~/.config/lit/contact-email with mode 0600.
+        configured = self.run_script("install", "--lit-email", "researcher@example.edu")
+        self.assertIn("Configured literature API contact email", configured.stdout)
+        self.assertEqual(email_file.read_text(encoding="utf-8"), "researcher@example.edu\n")
+        self.assertEqual(email_file.stat().st_mode & 0o777, 0o600)
+
+        # Subsequent plain install stays silent about the contact email.
+        repeat = self.run_script("install")
+        self.assertNotIn("Literature note:", repeat.stdout)
+
+        # Uninstall preserves the user's personal contact-email config.
+        self.run_script("uninstall")
+        self.assertTrue(email_file.is_file())
+        self.assertEqual(email_file.read_text(encoding="utf-8"), "researcher@example.edu\n")
+
 
 if __name__ == "__main__":
     unittest.main()

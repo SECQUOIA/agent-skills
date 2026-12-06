@@ -22,6 +22,8 @@ is the source of truth, with changes reviewed through pull requests.
 | `submit-learnings` | Safely sync and submit a personal learnings branch |
 | `sync-secquoia-skills` | Sync merged skills while preserving pending local learnings |
 | `remote-runs` | Prepare, supervise, recover, and retrieve CPU/GPU experiments on external servers |
+| `literature` | Maintain a project-local literature knowledge base with deterministic ingestion, extraction, and citation checks (adapted with permission from [sergey-gusev94/skills](https://github.com/sergey-gusev94/skills)) |
+| `council` | Convene a read-only multi-model or multi-adviser council across CLIs, native subagents, or T3 Code and synthesize one evidence-backed answer (adapted with permission from [sergey-gusev94/skills](https://github.com/sergey-gusev94/skills)) |
 
 See [the issue-to-release pipeline](PIPELINE.md), [contribution workflow](CONTRIBUTING.md),
 and [behavioral evaluation guide](evals/README.md). Install the whole set: sibling
@@ -66,7 +68,10 @@ an isolated user root, including default config locations, without changing `HOM
 ./install.sh --copy                         # copy instead of symlinking
 ./install.sh --codex-skills-dir /path/to/skills
 ./install.sh --codex-home /path/to/codex-config
+./install.sh --lit-email your.name@institution.edu   # optional polite-pool email for literature APIs
 ```
+
+For the `literature` skill, scholarly API requests (`lit.py get`) read each user's polite-pool contact email from `LIT_CONTACT_EMAIL` or `~/.config/lit/contact-email` (written with mode `0600` by `--lit-email`), and never hardcode a shared email address. Optional Semantic Scholar API keys stay user-local in `~/.config/lit/semantic-scholar.key` (`chmod 600`).
 
 The installer checks both clients' destinations before replacing any skill. It
 refuses foreign entries and duplicate Codex discovery roots. Inspect unmarked legacy
