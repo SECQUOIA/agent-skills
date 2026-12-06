@@ -36,6 +36,81 @@ changes, and one coordinator for integration and publication. Solo use requires
 no agent configuration or coordination records. Concurrent independent publishers
 must arrange ownership rather than treating duplicate markers as locks.
 
+## How to use the skills
+
+After running `./install.sh`, start a fresh session so your client discovers the
+skills. Invoke any skill explicitly with `/<skill>` in **Antigravity** or
+**Claude Code**, or `$<skill>` in **Codex** (examples below show `/<skill>`;
+substitute `$<skill>` in Codex). Narrow any workflow's write scope explicitly in
+your prompt (for example, *"local diff only, do not push"* or *"draft PR only"*).
+
+### Research and multi-model advice
+
+- **`literature`** *(project-local literature knowledge base — requires `uv`, optional `pdftotext`)*:
+  - Start or expand a literature review (discovery rounds):
+    ```text
+    /literature Build a literature review on MINLP cutting-plane methods for this project, focusing on open benchmarks and recent polyhedral relaxations.
+    ```
+    Initializes a **git-ignored** `<project>/literature/` KB (`papers/`, `topics/`, `runs/`, `inbox/`, `scope.md`), queries scholarly APIs through paced `lit.py get`, extracts page-anchored `fulltext.md`, validates `[[slug]] p.N` citations with `lit.py check`, and finishes with a complete numbered list of any paywalled (`access: none`) papers.
+  - Add specific papers or supply paywalled PDFs (direct batch / promotion, no discovery rounds):
+    ```text
+    /literature Add the PDFs in literature/inbox/ and DOI 10.1000/example to our literature knowledge base.
+    ```
+  - Configure your polite-pool scholarly API email once with `./install.sh --lit-email your.name@institution.edu` (stored with `0600` permissions in `~/.config/lit/contact-email`; override with `LIT_CONTACT_EMAIL`). For higher Semantic Scholar rate limits, put your key on one line in `~/.config/lit/semantic-scholar.key` (`chmod 600`). Because `<project>/literature/` stays git-ignored so copyrighted PDFs stay out of version control, back it up outside Git if needed. Run `skills/literature/scripts/lit.py check <project>/literature` anytime to validate the KB directly.
+
+- **`council`** *(strictly read-only multi-model or multi-adviser synthesis; also triggers naturally from "ask the council …")*:
+  - Cross-client multi-model council using installed `codex`, `claude`, and `agy` CLIs (enforced read-only sandboxes):
+    ```text
+    /council Ask Codex, Claude, and Antigravity whether we should refactor our solver interface. Keep backward compatibility with v2 configs as a settled constraint.
+    ```
+    Writes one neutral brief (without the lead's conclusions), dispatches advisers in parallel with read-only flags, verifies disputed claims against primary files rather than voting, and returns one concise synthesis (plainly noting any failed or unavailable adviser).
+  - Fast single-client council (native read-only subagents only, no external CLIs):
+    ```text
+    /council Use native subagents only to diagnose why tests/test_solver.py flakes and challenge our current hypothesis.
+    ```
+  - In **T3 Code** (when `t3-code` MCP `delegate_task` tools are active): the same prompt automatically routes to async `delegate_task` advisers across your configured T3 providers (`claudeAgent`, `codex`, `antigravity`).
+
+- **`remote-runs`** *(CPU/GPU experiments on external servers such as Dantzig)*:
+  - Prepare or launch with explicit resource caps:
+    ```text
+    /remote-runs Prepare a 4-worker, 1-thread-per-worker CPU timing run of scripts/bench.py on Dantzig. Do not launch until core availability is verified.
+    ```
+  - Monitor, stop safely, or retrieve completed outputs:
+    ```text
+    /remote-runs Check the active benchmark run on Dantzig and retrieve the verified result files once finished.
+    ```
+
+### GitHub issue → PR → release workflows
+
+All `gh-*` workflows automatically follow `gh-workflow-conventions` (separate live-state preflight reads, verified write readbacks, current-head CI checks, and immutable existing PR/review history). You can also reference `/gh-workflow-conventions` directly before making standalone GitHub writes.
+
+| Skill | Example prompt |
+|-------|----------------|
+| `gh-triage-issue` | `/gh-triage-issue https://github.com/ORG/REPO/issues/42 Reproduce this bug on main, keep a failing regression test, and post triage evidence.` |
+| `gh-issue-to-pr` | `/gh-issue-to-pr Implement issues #42 and #43 as a focused draft PR and watch CI to completion.` |
+| `explain-pr-to-me` | `/explain-pr-to-me https://github.com/ORG/REPO/pull/58 Explain what changed, current blockers, and open review threads.` *(read-only)* |
+| `gh-review-pr` | `/gh-review-pr https://github.com/ORG/REPO/pull/58 Post a maintainer review of the current head.` |
+| `gh-address-review-comments` | `/gh-address-review-comments 58 Fix the requested review items, push the updates, and reply in each thread.` |
+| `gh-verify-review-resolution` | `/gh-verify-review-resolution 58 Verify whether each open review thread is addressed at the current head.` *(read-only unless posting is requested)* |
+| `gh-merge-pr` | `/gh-merge-pr 58 Verify CI, reviews, and mergeability, merge into main, and observe post-merge workflows.` |
+| `gh-julia-release` | `/gh-julia-release Publish v1.2.3 via the repository's documented release workflow and verify a fresh Pkg.add install.` |
+| `gh-pages-deployment` | `/gh-pages-deployment Diagnose why the hosted docs site did not update after the last merge to main.` *(read-only unless settings changes are requested)* |
+
+### Maintaining and syncing these skills
+
+- **`apply-conversation-lessons`** *(local commits only on your `learnings/<user>` branch; never pushes)*:
+  ```text
+  /apply-conversation-lessons Fold durable workflow fixes from this session into the appropriate shared skill and validate them locally.
+  ```
+- **`submit-learnings`** *(safe sync, push personal branch, open/update PR, watch CI; never merges)*:
+  ```text
+  /submit-learnings
+  ```
+- **`sync-secquoia-skills`** *(pull merged `main`, back up and replay pending local learnings, refresh symlinks; never pushes)*:
+  ```text
+  /sync-secquoia-skills
+  ```
+
 ## Installation and discovery
 
 The installer requires Bash, Git, and Python 3.10 or newer. Use it from a POSIX shell
