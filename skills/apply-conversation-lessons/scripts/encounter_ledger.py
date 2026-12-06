@@ -2461,7 +2461,7 @@ def _parse_heredoc_delimiter(
 
 
 def _heredoc_command_substitutions(body: str) -> Iterable[str]:
-    """Yield executable ``$(...)`` and backtick substitutions from an unquoted heredoc body."""
+    """Yield executable dollar-paren and backtick substitutions from an unquoted heredoc body."""
     index = 0
     while index < len(body):
         char = body[index]
