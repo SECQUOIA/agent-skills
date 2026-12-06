@@ -1225,7 +1225,10 @@ def _tokenize_shell(command: str) -> list[str]:
         lexer.commenters = ""
         return list(lexer)
     except ValueError:
-        return shlex.split(command.replace("\n", ";"), posix=False)
+        try:
+            return shlex.split(command.replace("\n", ";"), posix=False)
+        except ValueError:
+            return [word.value for word in _tokenize_shell_words(command)]
 
 
 def _gh_token(token: str) -> str | None:
@@ -2392,6 +2395,328 @@ def _executable_shell_position(
     return _inline_shell_environment(prefix, initial)
 
 
+@dataclass(frozen=True)
+class _ExtractedHeredoc:
+    body: str
+    quoted: bool
+    shell_context: _ExecutionContext | None
+
+
+def _parse_heredoc_delimiter(
+    command: str, start: int
+) -> tuple[str, bool, bool, int] | None:
+    """Parse a static heredoc operator starting at ``<<`` (excluding ``<<<``)."""
+    if not command.startswith("<<", start) or command.startswith("<<<", start):
+        return None
+    index = start + 2
+    strip_tabs = False
+    if index < len(command) and command[index] == "-":
+        strip_tabs = True
+        index += 1
+    while index < len(command) and command[index] in " \t":
+        index += 1
+    if index >= len(command) or command[index] in "\r\n;&|()<>":
+        return None
+    chars: list[str] = []
+    quoted = False
+    while index < len(command):
+        char = command[index]
+        if char in " \t\r\n;&|()<>":
+            break
+        if char == "'":
+            quoted = True
+            end = command.find("'", index + 1)
+            if end < 0 or "\n" in command[index + 1 : end]:
+                return None
+            chars.append(command[index + 1 : end])
+            index = end + 1
+            continue
+        if char == '"':
+            quoted = True
+            index += 1
+            while index < len(command) and command[index] != '"':
+                if command[index] == "\n":
+                    return None
+                if command[index] == "\\" and index + 1 < len(command):
+                    index += 1
+                chars.append(command[index])
+                index += 1
+            if index >= len(command):
+                return None
+            index += 1
+            continue
+        if char == "\\" and index + 1 < len(command) and command[index + 1] != "\n":
+            quoted = True
+            chars.append(command[index + 1])
+            index += 2
+            continue
+        if char in "$`":
+            return None
+        chars.append(char)
+        index += 1
+    delimiter = "".join(chars)
+    if not delimiter:
+        return None
+    return delimiter, strip_tabs, quoted, index
+
+
+def _heredoc_command_substitutions(body: str) -> Iterable[str]:
+    """Yield executable ``$(...)`` and backtick substitutions from an unquoted heredoc body."""
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char == "\\" and index + 1 < len(body):
+            index += 2
+            continue
+        if char == "`":
+            end = index + 1
+            while end < len(body):
+                if body[end] == "\\":
+                    end += 2
+                    continue
+                if body[end] == "`":
+                    yield body[index + 1 : end]
+                    index = end + 1
+                    break
+                end += 1
+            else:
+                return
+            continue
+        if char == "$" and index + 1 < len(body) and body[index + 1] == "(":
+            start = index + 2
+            end = start
+            depth = 1
+            inner_quote = ""
+            while end < len(body):
+                inner = body[end]
+                if inner == "\\" and inner_quote != "'":
+                    end += 2
+                    continue
+                if inner_quote == "'":
+                    if inner == "'":
+                        inner_quote = ""
+                    end += 1
+                    continue
+                if inner == "'" and not inner_quote:
+                    inner_quote = "'"
+                elif inner == '"':
+                    inner_quote = (
+                        ""
+                        if inner_quote == '"'
+                        else ('"' if not inner_quote else inner_quote)
+                    )
+                elif not inner_quote and inner == "(":
+                    depth += 1
+                elif not inner_quote and inner == ")":
+                    depth -= 1
+                    if depth == 0:
+                        yield body[start:end]
+                        index = end + 1
+                        break
+                end += 1
+            else:
+                return
+            continue
+        index += 1
+
+
+def _heredoc_shell_context(
+    before_text: str, after_text: str, initial: _ExecutionContext
+) -> _ExecutionContext | None:
+    """Return execution context if a shell interpreter owns the heredoc's pipeline."""
+    before_words = _tokenize_shell_words(before_text)
+    before_start = 0
+    for index in range(len(before_words) - 1, -1, -1):
+        word = before_words[index]
+        if word.command_boundary and word.value not in {"|", "|&"}:
+            before_start = index + 1
+            break
+    after_words = _tokenize_shell_words(after_text)
+    after_end = len(after_words)
+    for index, word in enumerate(after_words):
+        if word.command_boundary and word.value not in {"|", "|&"}:
+            after_end = index
+            break
+    pipeline_words = before_words[before_start:] + after_words[:after_end]
+    for index, word in enumerate(pipeline_words):
+        if Path(word.value).name not in {"bash", "dash", "ksh", "sh", "zsh"}:
+            continue
+        context = _executable_shell_position(pipeline_words, index, initial)
+        if context is not None:
+            return context
+    return None
+
+
+def _extract_shell_heredocs(
+    command: str, initial: _ExecutionContext
+) -> tuple[str, list[_ExtractedHeredoc]]:
+    """Strip terminated static heredoc bodies from outer shell text while preserving executable bodies."""
+    if "<<" not in command:
+        return command, []
+    output: list[str] = []
+    heredocs: list[_ExtractedHeredoc] = []
+    pending: list[tuple[str, bool, bool, int, int, str]] = []
+    subshell_frames: list[tuple[str, int, int]] = []
+    quote = ""
+    word_start = True
+    line_start = 0
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if char == "\\" and quote != "'" and index + 1 < len(command):
+            output.append(char)
+            output.append(command[index + 1])
+            word_start = False
+            index += 2
+            continue
+        if quote:
+            if (
+                quote == '"'
+                and command.startswith("$(", index)
+                and not command.startswith("$((", index)
+            ):
+                output.append("$(")
+                subshell_frames.append((quote, 0, len(output)))
+                quote = ""
+                word_start = True
+                index += 2
+                continue
+            output.append(char)
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            word_start = False
+            output.append(char)
+            index += 1
+            continue
+        if char == "#" and word_start:
+            end = command.find("\n", index)
+            if end < 0:
+                output.append(command[index:])
+                break
+            output.append(command[index:end])
+            index = end
+            continue
+        if command.startswith("$((", index) or (
+            word_start and command.startswith("((", index)
+        ):
+            arith_start = index
+            open_len = 3 if command.startswith("$((", index) else 2
+            scan = index + open_len
+            depth = 1
+            while scan < len(command) and depth > 0:
+                if command.startswith("((", scan):
+                    depth += 1
+                    scan += 2
+                elif command.startswith("))", scan):
+                    depth -= 1
+                    scan += 2
+                else:
+                    scan += 1
+            output.append(command[arith_start:scan])
+            word_start = False
+            index = scan
+            continue
+        if subshell_frames and char == "(":
+            saved_quote, paren_depth, frame_start = subshell_frames[-1]
+            subshell_frames[-1] = (saved_quote, paren_depth + 1, frame_start)
+            output.append(char)
+            word_start = True
+            index += 1
+            continue
+        if subshell_frames and char == ")":
+            saved_quote, paren_depth, frame_start = subshell_frames[-1]
+            if paren_depth > 0:
+                subshell_frames[-1] = (saved_quote, paren_depth - 1, frame_start)
+                word_start = True
+            else:
+                subshell_frames.pop()
+                quote = saved_quote
+                word_start = False
+            output.append(char)
+            index += 1
+            continue
+        if command.startswith("<<", index):
+            parsed = _parse_heredoc_delimiter(command, index)
+            if parsed is not None:
+                delimiter, strip_tabs, quoted, next_index = parsed
+                scope_start = (
+                    max(line_start, subshell_frames[-1][2])
+                    if subshell_frames
+                    else line_start
+                )
+                pending.append(
+                    (
+                        delimiter,
+                        strip_tabs,
+                        quoted,
+                        len(output),
+                        scope_start,
+                        command[index:next_index],
+                    )
+                )
+                output.append(" ")
+                word_start = True
+                index = next_index
+                continue
+        if char == "\n":
+            line_end = len(output)
+            output.append("\n")
+            line_start = len(output)
+            word_start = True
+            index += 1
+            if pending:
+                probe = index
+                staged: list[_ExtractedHeredoc] = []
+                all_terminated = True
+                for delimiter, strip_tabs, quoted, out_pos, scope_start, _ in pending:
+                    body_lines: list[str] = []
+                    found = False
+                    while probe < len(command):
+                        end = command.find("\n", probe)
+                        end = len(command) if end < 0 else end
+                        raw_line = command[probe:end]
+                        probe = end + (end < len(command))
+                        candidate = raw_line.rstrip("\r")
+                        if (candidate.lstrip("\t") if strip_tabs else candidate) == delimiter:
+                            found = True
+                            break
+                        body_lines.append(raw_line)
+                    if not found:
+                        all_terminated = False
+                        break
+                    shell_context = _heredoc_shell_context(
+                        "".join(output[scope_start:out_pos]),
+                        "".join(output[out_pos + 1 : line_end]),
+                        initial,
+                    )
+                    staged.append(
+                        _ExtractedHeredoc(
+                            body="\n".join(body_lines),
+                            quoted=quoted,
+                            shell_context=shell_context,
+                        )
+                    )
+                if all_terminated:
+                    heredocs.extend(staged)
+                    index = probe
+                else:
+                    for _, _, _, out_pos, _, raw_redir in pending:
+                        output[out_pos] = raw_redir
+                pending.clear()
+            continue
+        word_start = char in " \t\r\n;&|()<>"
+        output.append(char)
+        index += 1
+    if pending:
+        for _, _, _, out_pos, _, raw_redir in pending:
+            output[out_pos] = raw_redir
+    return "".join(output), heredocs
+
+
 def _segments_containing_gh(
     command: str,
     *,
@@ -2403,8 +2728,9 @@ def _segments_containing_gh(
 ) -> Iterable[tuple[list[str], bool, _ExecutionContext]]:
     initial = initial or _ExecutionContext(environment={})
     current = initial
-    tokens = _tokenize_shell(command)
-    shell_words = _tokenize_shell_words(command)
+    outer_command, heredocs = _extract_shell_heredocs(command, initial)
+    tokens = _tokenize_shell(outer_command)
+    shell_words = _tokenize_shell_words(outer_command)
     # Only transfer provenance when both parsers agree on every word. Synthetic
     # env -S reconstruction is deliberately excluded: quoting added by shlex.join
     # cannot prove that the original shell did not interpolate a remainder.
@@ -2421,7 +2747,7 @@ def _segments_containing_gh(
             for token, word in zip(tokens, shell_words, strict=True)
         ]
     if depth < MAX_NESTED_SHELL_DEPTH:
-        for substitution in _command_substitutions(command):
+        for substitution in _command_substitutions(outer_command):
             yield from _segments_containing_gh(
                 substitution,
                 depth=depth + 1,
@@ -2429,6 +2755,25 @@ def _segments_containing_gh(
                 read_context_eligible=read_context_eligible,
                 initial=initial,
             )
+        for heredoc in heredocs:
+            if heredoc.shell_context is not None:
+                yield from _segments_containing_gh(
+                    heredoc.body,
+                    depth=depth + 1,
+                    env_expansion_depth=env_expansion_depth,
+                    read_context_eligible=read_context_eligible,
+                    initial=heredoc.shell_context,
+                    literal_context_known=literal_context_known and heredoc.quoted,
+                )
+            elif not heredoc.quoted:
+                for substitution in _heredoc_command_substitutions(heredoc.body):
+                    yield from _segments_containing_gh(
+                        substitution,
+                        depth=depth + 1,
+                        env_expansion_depth=env_expansion_depth,
+                        read_context_eligible=read_context_eligible,
+                        initial=initial,
+                    )
         shell_tokens = [word.value for word in shell_words]
         for index, word in enumerate(shell_words):
             if Path(word.value).name not in {"bash", "dash", "ksh", "sh", "zsh"}:

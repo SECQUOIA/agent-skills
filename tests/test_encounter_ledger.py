@@ -5434,5 +5434,145 @@ class ClaudeInstallTests(unittest.TestCase):
         self.assertEqual(self.settings_path.stat().st_mode & 0o777, 0o644)
 
 
+class HeredocAndQuoteFallbackTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.state_dir = str(Path(self.tempdir.name) / "state")
+
+    def tearDown(self):
+        self.tempdir.cleanup()
+
+    def test_powershell_heredoc_and_unclosed_quotes_do_not_crash_hook(self):
+        commands = (
+            'cat > smoke.ps1 <<\'PS1\'\n'
+            '$psi.Arguments = "/d /c `"`"$dest\\Start.cmd`"`""\n'
+            "PS1\n"
+            "echo done",
+            'echo "unterminated quote',
+            "echo 'unterminated single quote",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(ledger.classify_gh_operations(command, "/tmp"), [])
+                result = ledger.run_hook(
+                    hook_payload("PreToolUse", command),
+                    agent="antigravity",
+                    mode="enforce",
+                    explicit_state_dir=self.state_dir,
+                )
+                self.assertEqual(result, {"decision": "allow"})
+
+    def test_quoted_heredoc_literal_gh_text_does_not_false_positive(self):
+        commands = (
+            "cat > notes.txt <<'EOF'\n"
+            "gh pr merge 12 --repo owner/repo\n"
+            "$(gh pr close 13 --repo owner/repo)\n"
+            "EOF\n"
+            "echo ok",
+            'python3 -B - <<\'PY\'\n'
+            'cmd = "gh pr merge 12 --repo owner/repo"\n'
+            "PY",
+            "cat > bash <<'EOF'\n"
+            "gh pr merge 12 --repo owner/repo\n"
+            "EOF",
+            "bash setup.sh && cat > notes.txt <<'EOF'\n"
+            "gh pr merge 12 --repo owner/repo\n"
+            "EOF",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(ledger.classify_gh_operations(command, "/tmp"), [])
+
+    def test_heredoc_with_apostrophe_does_not_hide_subsequent_gh_write(self):
+        command = (
+            "cat > body.md <<'EOF'\n"
+            "George's review note (don't drop this)\n"
+            "EOF\n"
+            "gh pr comment 12 --repo owner/repo --body-file body.md"
+        )
+        ops = ledger.classify_gh_operations(command, "/tmp")
+        self.assertEqual([(op.kind, op.workflow_label) for op in ops], [("write", "owner/repo#12")])
+        denied = ledger.run_hook(
+            hook_payload("PreToolUse", command),
+            agent="antigravity",
+            mode="enforce",
+            explicit_state_dir=self.state_dir,
+        )
+        self.assertEqual(denied["decision"], "deny")
+
+    def test_direct_gh_stdin_heredoc_and_trailing_unclosed_quote_are_classified(self):
+        cases = (
+            (
+                "gh pr comment 12 --repo owner/repo --body-file - <<'EOF'\n"
+                "George's note\n"
+                "EOF",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                'body="$(cat <<\'EOF\'\n'
+                'Note about "unclosed quote\n'
+                "EOF\n"
+                ')"\n'
+                "gh pr merge 12 --repo owner/repo",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                'gh pr merge 12 --repo owner/repo; echo "unterminated',
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "cat <<EOF\n"
+                "George's $(gh pr merge 12 --repo owner/repo)\n"
+                "EOF",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "bash <<'EOF'\n"
+                "gh pr merge 12 --repo owner/repo\n"
+                "EOF",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                'echo "$(bash <<\'EOF\'\n'
+                "gh pr merge 12 --repo owner/repo\n"
+                "EOF\n"
+                ')"',
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "cat <<'EOF' | sh\n"
+                "gh pr merge 12 --repo owner/repo\n"
+                "EOF",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "bash <<'EOF' && cat > note.md <<'EOF2'\n"
+                "gh pr merge 12 --repo owner/repo\n"
+                "EOF\n"
+                "gh pr close 99 --repo owner/repo\n"
+                "EOF2",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "x=$((1 << 4))\n"
+                "gh pr merge 12 --repo owner/repo",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "cat <<- 'EOF'\n"
+                "\tGeorge's indented note\n"
+                "\tEOF\n"
+                "gh pr merge 12 --repo owner/repo",
+                [("write", "owner/repo#12")],
+            ),
+        )
+        for command, expected in cases:
+            with self.subTest(command=command):
+                ops = ledger.classify_gh_operations(command, "/tmp")
+                self.assertEqual(
+                    [(op.kind, op.workflow_label) for op in ops], expected
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
