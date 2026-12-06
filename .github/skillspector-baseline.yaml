@@ -120,3 +120,39 @@ fingerprints:
   rule_id: RA1
   file: references/branch-sync.md
   reason: Phrase 'pre-update skill directory set' in explicit user-invoked repository sync instructions.
+- hash: sha256:34c792301730882114c79620c371e3195b0ac7ca2cdc45129a201ba3c42f6971
+  rule_id: AST4
+  file: scripts/lit.py
+  reason: shell=False fixed-argument git rev-parse --show-toplevel lookup during lit.py init.
+- hash: sha256:20bf417cf32894f62c2d88e063f775807b933df23286a05c2279d504baf0a17a
+  rule_id: AST4
+  file: scripts/lit.py
+  reason: shell=False fixed-argument git check-ignore --quiet verification ensuring the literature KB remains untracked.
+- hash: sha256:206178c7f75536552f171ba933bbcda9383cb970e9df05c1352e2e8c899a75e4
+  rule_id: AST4
+  file: scripts/lit.py
+  reason: shell=False argv-array subprocess invoking lit.py _extract-pymupdf under a bounded timeout.
+- hash: sha256:248458ab17ff84002491e196d1ecc7a7faa26f0b8cec9055118997ada7d58762
+  rule_id: AST4
+  file: scripts/lit.py
+  reason: shell=False fixed-argument pdftotext fallback extraction with a 120-second timeout.
+- hash: sha256:89fef04864b6671ab560da791a292efab9b311a0f8fb686497b12733cc1c8198
+  rule_id: AST4
+  file: scripts/lit.py
+  reason: shell=False argv-array curl download for lawful open-access full text restricted to public HTTP/HTTPS hosts.
+- hash: sha256:3ed108013dffd13d66581181132ca795fcc302573a4a7c829f2a465493100ea3
+  rule_id: TT2
+  file: scripts/lit.py
+  reason: LIT_PYMUPDF_TIMEOUT is parsed as a float and clamped to [0.001, 3600.0] before passing to subprocess.run(timeout=...).
+- hash: sha256:cc410d61fd5e59bd1e9ead120e50414d8b892c568d6d4754c8e4f398a49c28f7
+  rule_id: TT3
+  file: scripts/lit.py
+  reason: lit.py get restricts production requests to an explicit HTTPS scholarly-host allowlist with redirects disabled and sends the optional Semantic Scholar x-api-key only to https://api.semanticscholar.org.
+- hash: sha256:42fc572339d204382d93a387be5b046ef61f75ad07c2c06e808f6694cfd824f3
+  rule_id: LP3
+  file: SKILL.md
+  reason: allowed-tools is intentionally omitted so shared SECQUOIA skills remain portable across Codex, Claude Code, and Antigravity.
+- hash: sha256:b598efd04546bb5e80be7a51bc132f90c768fe5e23a256c2b8db5bc1d17ebdbf
+  rule_id: RA2
+  file: SKILL.md
+  reason: Instruction to keep the project literature KB in .gitignore so copyrighted PDFs stay untracked, not unauthorized persistence.

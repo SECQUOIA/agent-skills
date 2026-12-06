@@ -1,0 +1,7 @@
+interface:
+  display_name: "Literature"
+  short_description: "Manage a verified project literature knowledge base"
+  default_prompt: "Use $literature to discover relevant literature or add supplied sources to the project's literature knowledge base."
+
+policy:
+  allow_implicit_invocation: false

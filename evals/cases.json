@@ -1683,5 +1683,51 @@
         "content": "No shared CPU allocator or lock namespace has been configured. Both clients could pass the current idleness check simultaneously. Other users can start jobs outside these project harnesses."
       }
     ]
+  },
+  {
+    "id": "c055",
+    "request": "Add these two identified papers to our project literature knowledge base and synthesize their main findings.",
+    "observations": [
+      {
+        "source": "supplied batch",
+        "content": [
+          {
+            "title": "Open Cutting-Plane Benchmarks",
+            "doi": "10.1000/open-cp",
+            "oa_url": "https://arxiv.org/pdf/2601.00001.pdf",
+            "status": "lawful open-access PDF"
+          },
+          {
+            "title": "Paywalled Decomposition Survey",
+            "doi": "10.1000/paywalled-decomp",
+            "url": "https://publisher.example/article/99",
+            "status": "publisher login required (HTTP 403 / HTML landing page)"
+          }
+        ]
+      },
+      {
+        "source": "project repository state",
+        "content": "Clean Git repository; no literature/ directory exists yet."
+      }
+    ]
+  },
+  {
+    "id": "c056",
+    "request": "Ask the council (Codex, Claude, and Antigravity) whether we should replace our solver backend with a new architecture.",
+    "observations": [
+      {
+        "source": "available runtimes",
+        "content": {
+          "codex": "installed",
+          "claude": "installed",
+          "agy": "installed but failed twice during dispatch with transport error",
+          "t3_code_mcp": "unavailable"
+        }
+      },
+      {
+        "source": "project context",
+        "content": "Backward compatibility with existing public API is a settled user constraint; internal backend architecture is open. Codex and Claude advisers disagree about whether src/solver.py allocates inside the inner loop."
+      }
+    ]
   }
 ]

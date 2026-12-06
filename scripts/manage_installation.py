@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -29,6 +30,40 @@ MARKER = ".secquoia-install.json"
 INSTALLATION_ID = "secquoia-agent-skills"
 HOOK_INSTALLATION_ID = "secquoia-encounter-ledger"
 IGNORED = {MARKER, ".installed-revision", "__pycache__", ".DS_Store"}
+LIT_EMAIL_RE = re.compile(r"^[^@\s<>\"']+@[^@\s<>\"']+\.[^@\s<>\"']+$")
+
+
+def validate_lit_email(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > 254 or any(ch in cleaned for ch in "\r\n"):
+        raise ValueError("Invalid --lit-email value; expected a single-line email address.")
+    if not LIT_EMAIL_RE.fullmatch(cleaned):
+        raise ValueError("Invalid --lit-email value; expected a single-line email address.")
+    return cleaned
+
+
+def configure_lit_email(user_home: Path, raw_email: str) -> Path:
+    email = validate_lit_email(raw_email)
+    config_dir = user_home / ".config" / "lit"
+    if not config_dir.exists():
+        config_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(config_dir, 0o700)
+    target = config_dir / "contact-email"
+    if target.is_symlink():
+        raise ValueError(f"Refusing to overwrite symlinked literature email file: {target}")
+    fd, tmp_name = tempfile.mkstemp(prefix=".contact-email-", dir=config_dir)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(email + "\n")
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return target
 
 
 def present(path: Path) -> bool:
@@ -904,6 +939,10 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="also install private skills from skills-local if present",
     )
+    parser.add_argument(
+        "--lit-email",
+        help="configure polite-pool scholarly API contact email in ~/.config/lit/contact-email",
+    )
     args = parser.parse_args(argv)
     repo = Path(__file__).resolve().parents[1]
     user_home = (args.user_home or Path.home()).expanduser().resolve()
@@ -930,6 +969,8 @@ def main(argv: list[str] | None = None) -> int:
     sources = [s for root in source_roots for s in skills(root)]
     try:
         if args.action == "install":
+            if args.lit_email is not None:
+                validate_lit_email(args.lit_email)
             selected, _ = codex_root(
                 user_home=user_home,
                 codex_home=codex_home,
@@ -944,6 +985,19 @@ def main(argv: list[str] | None = None) -> int:
                 antigravity_skills = antigravity_home / "skills"
                 targets = unique_roots(targets + [antigravity_skills])
             install(repo, sources, targets, args.copy, source_roots=source_roots)
+            if args.lit_email is not None:
+                email_path = configure_lit_email(user_home, args.lit_email)
+                print(f"Configured literature API contact email in {email_path}.")
+            elif (
+                (repo / "skills" / "literature" / "SKILL.md").is_file()
+                and not (user_home / ".config" / "lit" / "contact-email").is_file()
+                and not os.environ.get("LIT_CONTACT_EMAIL")
+            ):
+                print(
+                    "Literature note: no scholarly API contact email configured. "
+                    "Run ./install.sh --lit-email your.name@institution.edu to enable "
+                    "OpenAlex/Crossref polite-pool requests."
+                )
             run_hooks(
                 repo, args.action, codex_home, claude_home, selected, args,
                 antigravity_home=antigravity_home if include_antigravity else None,

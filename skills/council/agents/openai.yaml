@@ -1,0 +1,7 @@
+interface:
+  display_name: "Council"
+  short_description: "Multi-model read-only council with critical synthesis"
+  default_prompt: "Use $council to investigate this question with independent read-only advisers and return one evidence-backed synthesis."
+
+policy:
+  allow_implicit_invocation: true
