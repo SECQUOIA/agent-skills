@@ -5,15 +5,15 @@
 version: 2
 scanner_version: 2.13.4
 fingerprints:
-- hash: sha256:62d09d366280952b1c2d1dde3f39e846af208143a625aeccdc7ff426d5014c13
+- hash: sha256:c7d944938a7175d171f924f038cf26dbd403e67b193558c508de51f1736f44d9
   rule_id: AST4
   file: scripts/encounter_ledger.py
   reason: shell=False fixed-argument git rev-parse HEAD lookup on a local repository ancestor directory.
-- hash: sha256:e6fd948ba36e03edc6dcca4b003677c17a368fa04300c410389c09a8454c0319
+- hash: sha256:03e9652cfc6bfe84c946b38357769318c8b0b277aefd264e5afa467fde17cb80
   rule_id: AST4
   file: scripts/encounter_ledger.py
   reason: shell=False fixed-argument git config remote.origin.url lookup with a 2-second timeout.
-- hash: sha256:76ac1fc85f2de9e76dba67af65f283045b08753c004811b6f1ddcd741eacdffe
+- hash: sha256:e5d4f1099d031eb04f79b3c75c23609f0082ae51bda0b1070608fa9508a8bf6f
   rule_id: AST7
   file: scripts/encounter_ledger.py
   reason: getattr(args, field, None) reads parsed CLI Namespace attributes restricted to the constant
@@ -26,7 +26,7 @@ fingerprints:
   rule_id: AST4
   file: scripts/plan_integration.py
   reason: shell=False git merge-base --is-ancestor check in plan_integration.py.
-- hash: sha256:c32f7e2934688eb801cd9b2fc5511d55d7a1adbf0e86a95e468d9c9537d6291d
+- hash: sha256:51c55c97a9a8b807cf1c16f0def63eda24163958a887439341a4becc28dcfcf2
   rule_id: TT2
   file: scripts/encounter_ledger.py
   reason: Copies the local SQLite encounter ledger into a private temporary snapshot directory for consistent
@@ -46,7 +46,7 @@ fingerprints:
   file: agents/openai.yaml
   reason: OpenAI sidecar prompt describes explicit user-invoked skill maintenance rather than autonomous
     runtime self-modification.
-- hash: sha256:842b5e433c718ef3f58a2748b660cab201136eaa8ac2cff3b406a99d9261b84b
+- hash: sha256:7e63798abeb70aacda133773361efbd1f431a25a4978571a528455849320d0d2
   rule_id: P6
   file: scripts/encounter_ledger.py
   reason: CLI argparse help text ('show rules eligible for lessons review') refers to workflow encounter
@@ -65,12 +65,12 @@ fingerprints:
   rule_id: EA4
   file: references/post-merge.md
   reason: Negated resource guardrail instructing agents not to loop indefinitely when CI remains pending.
-- hash: sha256:6dcd5ef349c380f8f23eb105afad20401fccdc48ca8b3723172f9aadf91c2ea9
+- hash: sha256:45d01166ee1606d386ba5ca28869186193e8beb4c7d5a508fe686139cc116455
   rule_id: LP3
   file: SKILL.md
   reason: allowed-tools is intentionally omitted so shared workflow conventions remain portable across
     Codex, Claude Code, and Antigravity.
-- hash: sha256:b42b70fd6c8b0aa564a23851e74e5b6ac1b575acc246cf673593b1cce88e894e
+- hash: sha256:590e9ff2f3b1eba8d05c34d120644f5975367ad531025a568e83e890bc8767af
   rule_id: AS1
   file: references/runtime-settings.md
   reason: Reference documentation naming Antigravity's documented skill and hook configuration paths (~/.gemini/config/).
