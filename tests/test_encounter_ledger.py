@@ -3359,6 +3359,279 @@ class EncounterLedgerTests(unittest.TestCase):
         self.assertIn("injectSteps", res_start)
         self.assertIn("systemMessage", res_start["injectSteps"][0])
 
+    def _antigravity_tool(
+        self,
+        state_dir: Path,
+        conv_id: str,
+        event: str,
+        command: str,
+        step_idx: int,
+        *,
+        mode: str = "enforce",
+    ):
+        return ledger.run_hook(
+            {
+                "conversationId": conv_id,
+                "workspacePaths": ["/tmp/test-repo"],
+                "hook_event_name": event,
+                "toolCall": {
+                    "id": f"tool-{step_idx}",
+                    "name": "run_command",
+                    "args": {"CommandLine": command},
+                },
+                "stepIdx": step_idx,
+            },
+            agent="antigravity",
+            mode=mode,
+            explicit_state_dir=str(state_dir),
+        )
+
+    def test_antigravity_comment_readback_by_id_clears_pending_write(self):
+        # Antigravity's PostToolUse contract omits tool_response, so by-ID
+        # comment readbacks must match the pending comment write via its
+        # repo- and kind-scoped fallback without weakening Codex/Claude.
+        cases = (
+            (
+                "gh pr view 153 --repo owner/repo --json state",
+                "gh api repos/owner/repo/issues/153/comments -F body=@summary.md",
+                "gh api repos/owner/repo/pulls/comments/999 --jq .id",
+                "gh api repos/other/repo/issues/comments/999 --jq .id",
+                "gh api repos/owner/repo/issues/comments/7177145596 --jq .id",
+            ),
+            (
+                "gh pr view 153 --repo owner/repo --json state",
+                "gh api repos/owner/repo/pulls/153/comments/77/replies -F body=@reply.md",
+                "gh api repos/owner/repo/issues/comments/999 --jq .id",
+                "gh api repos/other/repo/pulls/comments/999 --jq .id",
+                "gh api repos/owner/repo/pulls/comments/888 --jq .body",
+            ),
+        )
+        for idx, (preflight, write_cmd, wrong_kind, wrong_repo, good_readback) in enumerate(cases):
+            with self.subTest(write_cmd=write_cmd):
+                state_dir = Path(self.temporary.name) / f"ag_comment_{idx}"
+                conv_id = f"ag-comment-{idx}"
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 1)
+                self.assertEqual(
+                    self._antigravity_tool(state_dir, conv_id, "PreToolUse", write_cmd, 2),
+                    {"decision": "allow"},
+                )
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", write_cmd, 2)
+                # Wrong comment kind and wrong repo must not clear pending write.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", wrong_kind, 3)
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", wrong_repo, 4)
+                stop_payload = {
+                    "conversationId": conv_id,
+                    "workspacePaths": ["/tmp/test-repo"],
+                    "hook_event_name": "Stop",
+                    "executionNum": 1,
+                    "terminationReason": "NO_TOOL_CALL",
+                }
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    )["decision"],
+                    "continue",
+                )
+                # Matching same-repo, same-kind comment readback clears it.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", good_readback, 5)
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    ),
+                    {},
+                )
+
+    def test_antigravity_single_comment_readback_clears_only_one_pending_comment(self):
+        state_dir = Path(self.temporary.name) / "ag_two_comments"
+        conv_id = "ag-two-comments"
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", "gh pr view 153 --repo owner/repo", 1)
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", "gh pr view 157 --repo owner/repo", 2)
+        self._antigravity_tool(
+            state_dir, conv_id, "PostToolUse",
+            "gh api repos/owner/repo/issues/153/comments -F body=@a.md", 3,
+        )
+        self._antigravity_tool(
+            state_dir, conv_id, "PostToolUse",
+            "gh api repos/owner/repo/issues/157/comments -F body=@b.md", 4,
+        )
+        # First readback clears only one of the two pending comment writes.
+        self._antigravity_tool(
+            state_dir, conv_id, "PostToolUse",
+            "gh api repos/owner/repo/issues/comments/1001 --jq .id", 5,
+        )
+        stop_payload = {
+            "conversationId": conv_id,
+            "workspacePaths": ["/tmp/test-repo"],
+            "hook_event_name": "Stop",
+            "executionNum": 1,
+            "terminationReason": "NO_TOOL_CALL",
+        }
+        self.assertEqual(
+            ledger.run_hook(
+                stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+            )["decision"],
+            "continue",
+        )
+        # Second readback clears the remaining pending comment write.
+        self._antigravity_tool(
+            state_dir, conv_id, "PostToolUse",
+            "gh api repos/owner/repo/issues/comments/1002 --jq .id", 6,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+            ),
+            {},
+        )
+
+    def test_antigravity_pr_and_issue_create_readback_tracks_pending_count(self):
+        cases = (
+            (
+                "gh pr list --repo owner/repo",
+                "gh pr create --repo owner/repo --title one --body b",
+                "gh issue view 99 --repo owner/repo",
+                "gh pr view 101 --repo owner/repo",
+                "gh pr view 102 --repo owner/repo",
+            ),
+            (
+                "gh issue list --repo owner/repo",
+                "gh issue create --repo owner/repo --title one --body b",
+                "gh pr view 101 --repo owner/repo",
+                "gh issue view 201 --repo owner/repo",
+                "gh issue view 202 --repo owner/repo",
+            ),
+        )
+        for idx, (preflight, create_cmd, wrong_read, read_one, read_two) in enumerate(cases):
+            with self.subTest(create_cmd=create_cmd):
+                state_dir = Path(self.temporary.name) / f"ag_create_{idx}"
+                conv_id = f"ag-create-{idx}"
+                # Single create + readback in enforce mode.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 1)
+                self.assertEqual(
+                    self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 2),
+                    {"decision": "allow"},
+                )
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", create_cmd, 2)
+                stop_payload = {
+                    "conversationId": conv_id,
+                    "workspacePaths": ["/tmp/test-repo"],
+                    "hook_event_name": "Stop",
+                    "executionNum": 1,
+                    "terminationReason": "NO_TOOL_CALL",
+                }
+                # Wrong kind does not clear the create.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", wrong_read, 3)
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    )["decision"],
+                    "continue",
+                )
+                # Matching readback clears the create.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", read_one, 4)
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    ),
+                    {},
+                )
+
+                # Two overlapping creates (audit mode) require two separate readbacks.
+                conv_two = f"ag-create-two-{idx}"
+                stop_two = dict(stop_payload, conversationId=conv_two)
+                self._antigravity_tool(state_dir, conv_two, "PostToolUse", preflight, 10, mode="audit")
+                self._antigravity_tool(state_dir, conv_two, "PreToolUse", create_cmd, 11, mode="audit")
+                self._antigravity_tool(state_dir, conv_two, "PostToolUse", create_cmd, 11, mode="audit")
+                self._antigravity_tool(state_dir, conv_two, "PreToolUse", create_cmd, 12, mode="audit")
+                self._antigravity_tool(state_dir, conv_two, "PostToolUse", create_cmd, 12, mode="audit")
+                self._antigravity_tool(state_dir, conv_two, "PostToolUse", read_one, 13, mode="audit")
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_two, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    )["decision"],
+                    "continue",
+                )
+                self._antigravity_tool(state_dir, conv_two, "PostToolUse", read_two, 14, mode="audit")
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_two, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    ),
+                    {},
+                )
+
+    def test_connect_database_tolerates_wal_operational_error(self):
+        state_dir = Path(self.temporary.name) / "wal_fallback"
+        real_connect = ledger.sqlite3.connect
+        seen_pragmas: list[str] = []
+
+        class _WalErrorConnection:
+            def __init__(self, inner):
+                object.__setattr__(self, "_inner", inner)
+
+            def execute(self, sql, *args, **kwargs):
+                if sql.strip().upper().startswith("PRAGMA"):
+                    seen_pragmas.append(sql.strip())
+                if sql.strip().upper() == "PRAGMA JOURNAL_MODE=WAL":
+                    raise sqlite3.OperationalError("disk I/O error")
+                return self._inner.execute(sql, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def __setattr__(self, name, value):
+                setattr(self._inner, name, value)
+
+        with unittest.mock.patch.object(
+            ledger.sqlite3,
+            "connect",
+            side_effect=lambda *a, **kw: _WalErrorConnection(real_connect(*a, **kw)),
+        ):
+            connection = ledger.connect_database(str(state_dir))
+            try:
+                self.assertEqual(seen_pragmas[0], "PRAGMA busy_timeout=5000")
+                self.assertIn("PRAGMA journal_mode", seen_pragmas)
+                self.assertIn("PRAGMA journal_mode=WAL", seen_pragmas)
+            finally:
+                connection.close()
+
+    def test_command_hook_audit_mode_tolerates_sqlite_error_while_enforce_raises(self):
+        payload = json.dumps(
+            {
+                "conversationId": "ag-io-err",
+                "workspacePaths": ["/tmp/test-repo"],
+                "hook_event_name": "PreToolUse",
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}},
+                "stepIdx": 1,
+            }
+        )
+        parser = ledger.build_parser()
+        audit_args = parser.parse_args(
+            ["hook", "--agent", "antigravity", "--mode", "audit", "--event", "PreToolUse"]
+        )
+        enforce_args = parser.parse_args(
+            ["hook", "--agent", "antigravity", "--mode", "enforce", "--event", "PreToolUse"]
+        )
+        with unittest.mock.patch.object(
+            ledger, "run_hook", side_effect=sqlite3.OperationalError("disk I/O error")
+        ):
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with (
+                unittest.mock.patch.object(sys, "stdin", io.StringIO(payload)),
+                unittest.mock.patch.object(sys, "stdout", stdout_buf),
+                unittest.mock.patch.object(sys, "stderr", stderr_buf),
+            ):
+                rc = ledger._command_hook(audit_args)
+            self.assertEqual(rc, 0)
+            self.assertEqual(stdout_buf.getvalue().strip(), "{}")
+            self.assertIn("disk I/O error", stderr_buf.getvalue())
+
+            with (
+                unittest.mock.patch.object(sys, "stdin", io.StringIO(payload)),
+                self.assertRaises(sqlite3.OperationalError),
+            ):
+                ledger._command_hook(enforce_args)
+
     def test_antigravity_toolcall_id_correlation_and_continuation_active(self):
         state_dir = Path(self.temporary.name) / "antigravity_protojson_state"
         # Preflight list read enables gh pr create
@@ -3682,6 +3955,585 @@ class EncounterLedgerTests(unittest.TestCase):
             ).fetchone()
             self.assertIsNotNone(row)
             self.assertEqual(row["pending_count"], 3)
+
+    def test_workflow_flags_and_rest_actions_endpoints_normalize(self):
+        run_default = ledger.classify_gh_operations(
+            "gh workflow run tests.yml --repo owner/repo --ref main", "/tmp"
+        )[0]
+        run_short_ref = ledger.classify_gh_operations(
+            "gh workflow run -R owner/repo -r main tests.yml", "/tmp"
+        )[0]
+        view_short_ref = ledger.classify_gh_operations(
+            "gh workflow view -R owner/repo -r main tests.yml", "/tmp"
+        )[0]
+        rest_view = ledger.classify_gh_operations(
+            "gh api repos/owner/repo/actions/workflows/tests.yml", "/tmp"
+        )[0]
+        rest_dispatch = ledger.classify_gh_operations(
+            "gh api -X POST repos/owner/repo/actions/workflows/tests.yml/dispatches -f ref=main",
+            "/tmp",
+        )[0]
+        cli_disable = ledger.classify_gh_operations(
+            "gh workflow disable tests.yml --repo owner/repo", "/tmp"
+        )[0]
+        rest_disable = ledger.classify_gh_operations(
+            "gh api -X PUT repos/owner/repo/actions/workflows/tests.yml/disable", "/tmp"
+        )[0]
+        self.assertEqual(run_default.workflow_key, run_short_ref.workflow_key)
+        self.assertEqual(run_default.workflow_label, "owner/repo:workflow:tests.yml")
+        self.assertEqual(run_short_ref.workflow_label, "owner/repo:workflow:tests.yml")
+        self.assertEqual(view_short_ref.workflow_key, run_default.workflow_key)
+        self.assertEqual(rest_view.workflow_key, run_default.workflow_key)
+        self.assertEqual(rest_dispatch.workflow_key, run_default.workflow_key)
+        self.assertEqual(cli_disable.workflow_key, run_default.workflow_key)
+        self.assertEqual(rest_disable.workflow_key, run_default.workflow_key)
+        self.assertTrue(run_default.workflow_dispatch)
+        self.assertTrue(rest_dispatch.workflow_dispatch)
+        self.assertFalse(cli_disable.workflow_dispatch)
+        self.assertFalse(rest_disable.workflow_dispatch)
+
+        wf_runs_long = ledger.classify_gh_operations(
+            "gh run list --repo owner/repo --workflow tests.yml --limit 5", "/tmp"
+        )[0]
+        wf_runs_short = ledger.classify_gh_operations(
+            "gh run list --repo owner/repo -w tests.yml", "/tmp"
+        )[0]
+        wf_runs_rest = ledger.classify_gh_operations(
+            'gh api "repos/owner/repo/actions/workflows/tests.yml/runs?per_page=5"',
+            "/tmp",
+        )[0]
+        wf_runs_dynamic = ledger.classify_gh_operations(
+            'gh run list --repo owner/repo --workflow "$WF"', "/tmp"
+        )[0]
+        self.assertTrue(wf_runs_long.read_eligible)
+        self.assertTrue(wf_runs_short.read_eligible)
+        self.assertTrue(wf_runs_rest.read_eligible)
+        self.assertEqual(wf_runs_long.workflow_key, wf_runs_short.workflow_key)
+        self.assertEqual(wf_runs_long.workflow_key, wf_runs_rest.workflow_key)
+        self.assertFalse(wf_runs_dynamic.read_eligible)
+        self.assertIn(":dynamic:workflow", wf_runs_dynamic.workflow_key)
+
+        cli_wf_list = ledger.classify_gh_operations(
+            "gh workflow list --repo owner/repo", "/tmp"
+        )[0]
+        rest_wf_list = ledger.classify_gh_operations(
+            "gh api repos/owner/repo/actions/workflows", "/tmp"
+        )[0]
+        cli_run_list = ledger.classify_gh_operations(
+            "gh run list --repo owner/repo --branch main", "/tmp"
+        )[0]
+        rest_run_list = ledger.classify_gh_operations(
+            'gh api "repos/owner/repo/actions/runs?head_sha=abc1234"', "/tmp"
+        )[0]
+        self.assertEqual(cli_wf_list.workflow_key, rest_wf_list.workflow_key)
+        self.assertEqual(cli_run_list.workflow_key, rest_run_list.workflow_key)
+
+    def test_workflow_dispatch_preflight_and_readback_across_clients(self):
+        valid_sequences = (
+            (
+                "gh run list --repo owner/repo --workflow tests.yml --limit 5",
+                "gh workflow run tests.yml --repo owner/repo --ref main",
+                "gh run list --repo owner/repo --workflow tests.yml --limit 5",
+            ),
+            (
+                "gh workflow list --repo owner/repo",
+                "gh workflow run tests.yml --repo owner/repo --ref main",
+                "gh run list --repo owner/repo --branch main --limit 3",
+            ),
+            (
+                'gh api "repos/owner/repo/actions/runs?per_page=5"',
+                "gh workflow run tests.yml --repo owner/repo --ref main",
+                "gh run watch 46932993719 --repo owner/repo --exit-status",
+            ),
+            (
+                "gh api repos/owner/repo/actions/workflows/tests.yml/runs",
+                "gh api -X POST repos/owner/repo/actions/workflows/tests.yml/dispatches -f ref=main",
+                'gh api "repos/owner/repo/actions/runs?head_sha=abc1234"',
+            ),
+        )
+        for seq_idx, (preflight_cmd, write_cmd, readback_cmd) in enumerate(
+            valid_sequences
+        ):
+            for agent in ("codex", "claude", "antigravity"):
+                with self.subTest(seq=seq_idx, agent=agent):
+                    state_dir = str(
+                        Path(self.state_dir) / f"wf-dispatch-{seq_idx}-{agent}"
+                    )
+                    if agent == "antigravity":
+                        def _payload(event, cmd="", step=1):
+                            p = {
+                                "session_id": "agy-wf-session",
+                                "cwd": "/tmp",
+                                "hook_event_name": event,
+                                "stepIdx": step,
+                            }
+                            if cmd:
+                                p["toolCall"] = {
+                                    "id": f"toolu_{step}",
+                                    "name": "run_command",
+                                    "args": {"CommandLine": cmd},
+                                }
+                            return p
+                    elif agent == "claude":
+                        def _payload(event, cmd="", step=1):
+                            response = (
+                                CLAUDE_BASH_OK if event == "PostToolUse" else None
+                            )
+                            return claude_payload(
+                                event, cmd, response, tool_use_id=f"toolu_{step}"
+                            )
+                    else:
+                        def _payload(event, cmd="", step=1):
+                            response = (
+                                {"exit_code": 0, "stdout": ""}
+                                if event == "PostToolUse"
+                                else None
+                            )
+                            return hook_payload(event, cmd, response)
+
+                    ledger.run_hook(
+                        _payload("PreToolUse", preflight_cmd, step=1),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    ledger.run_hook(
+                        _payload("PostToolUse", preflight_cmd, step=1),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    pre_result = ledger.run_hook(
+                        _payload("PreToolUse", write_cmd, step=2),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    if agent == "antigravity":
+                        self.assertEqual(pre_result, {"decision": "allow"})
+                    else:
+                        self.assertIsNone(pre_result)
+                    ledger.run_hook(
+                        _payload("PostToolUse", write_cmd, step=2),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    ledger.run_hook(
+                        _payload("PreToolUse", readback_cmd, step=3),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    ledger.run_hook(
+                        _payload("PostToolUse", readback_cmd, step=3),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    stop_result = ledger.run_hook(
+                        _payload("Stop", step=4),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    self.assertEqual(stop_result, {})
+                    with contextlib.closing(
+                        ledger.connect_database(state_dir)
+                    ) as connection:
+                        outcomes = {
+                            (row["rule_id"], row["outcome"])
+                            for row in connection.execute(
+                                "SELECT rule_id, outcome FROM encounters"
+                            ).fetchall()
+                        }
+                    self.assertEqual(
+                        outcomes,
+                        {
+                            ("GH-LIVE-STATE-001", "passed"),
+                            ("GH-WRITE-READBACK-001", "passed"),
+                        },
+                    )
+
+        # Wrong workflow or wrong repo must neither preflight nor clear dispatch.
+        reject_state = str(Path(self.state_dir) / "wf-dispatch-reject")
+        for non_matching_read in (
+            "gh run list --repo owner/repo --workflow docs.yml",
+            "gh workflow view docs.yml --repo owner/repo",
+            "gh run list --repo other/repo",
+        ):
+            ledger.run_hook(
+                hook_payload("PostToolUse", non_matching_read, {"exit_code": 0}),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=reject_state,
+            )
+        denied = ledger.run_hook(
+            hook_payload(
+                "PreToolUse",
+                "gh workflow run tests.yml --repo owner/repo --ref main",
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=reject_state,
+        )
+        self.assertEqual(
+            denied["hookSpecificOutput"]["permissionDecision"], "deny"
+        )
+
+        # workflow list and wrong-workflow run list must not clear dispatch readback.
+        rb_reject_state = str(Path(self.state_dir) / "wf-dispatch-rb-reject")
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh workflow list --repo owner/repo",
+                {"exit_code": 0},
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=rb_reject_state,
+        )
+        self.assertIsNone(
+            ledger.run_hook(
+                hook_payload(
+                    "PreToolUse",
+                    "gh workflow run tests.yml --repo owner/repo --ref main",
+                ),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=rb_reject_state,
+            )
+        )
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh workflow run tests.yml --repo owner/repo --ref main",
+                {"exit_code": 0},
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=rb_reject_state,
+        )
+        for insufficient_rb in (
+            "gh workflow list --repo owner/repo",
+            "gh run list --repo owner/repo --workflow docs.yml",
+            "gh run list --repo other/repo",
+        ):
+            ledger.run_hook(
+                hook_payload("PostToolUse", insufficient_rb, {"exit_code": 0}),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=rb_reject_state,
+            )
+        stop_blocked = ledger.run_hook(
+            hook_payload("Stop"),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=rb_reject_state,
+        )
+        self.assertEqual(stop_blocked.get("decision"), "block")
+
+        # One concrete run readback clears at most one pending workflow dispatch.
+        two_state = str(Path(self.state_dir) / "wf-dispatch-two-pending")
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh workflow list --repo owner/repo",
+                {"exit_code": 0},
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=two_state,
+        )
+        for wf in ("tests.yml", "docs.yml"):
+            cmd = f"gh workflow run {wf} --repo owner/repo --ref main"
+            self.assertIsNone(
+                ledger.run_hook(
+                    hook_payload("PreToolUse", cmd),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=two_state,
+                )
+            )
+            ledger.run_hook(
+                hook_payload("PostToolUse", cmd, {"exit_code": 0}),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=two_state,
+            )
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh run watch 46932993719 --repo owner/repo",
+                {"exit_code": 0},
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=two_state,
+        )
+        still_pending = ledger.run_hook(
+            hook_payload("Stop"),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=two_state,
+        )
+        self.assertEqual(still_pending.get("decision"), "block")
+
+    def test_workflow_enable_disable_rejects_run_list_preflight_and_readback(self):
+        reject_state = str(Path(self.state_dir) / "wf-disable-reject")
+        for run_read in (
+            "gh run list --repo owner/repo",
+            "gh run list --repo owner/repo --workflow tests.yml",
+            "gh api repos/owner/repo/actions/workflows/tests.yml/runs",
+        ):
+            ledger.run_hook(
+                hook_payload("PostToolUse", run_read, {"exit_code": 0}),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=reject_state,
+            )
+        for disable_cmd in (
+            "gh workflow disable tests.yml --repo owner/repo",
+            "gh api -X PUT repos/owner/repo/actions/workflows/tests.yml/disable",
+        ):
+            denied = ledger.run_hook(
+                hook_payload("PreToolUse", disable_cmd),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=reject_state,
+            )
+            self.assertEqual(
+                denied["hookSpecificOutput"]["permissionDecision"], "deny"
+            )
+
+        pass_state = str(Path(self.state_dir) / "wf-disable-pass")
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh workflow list --repo owner/repo",
+                {"exit_code": 0},
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=pass_state,
+        )
+        self.assertIsNone(
+            ledger.run_hook(
+                hook_payload(
+                    "PreToolUse",
+                    "gh workflow disable tests.yml --repo owner/repo",
+                ),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=pass_state,
+            )
+        )
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh workflow disable tests.yml --repo owner/repo",
+                {"exit_code": 0},
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=pass_state,
+        )
+        # Run reads must not clear workflow disable readback.
+        for bad_rb in (
+            "gh run list --repo owner/repo",
+            "gh run list --repo owner/repo --workflow tests.yml",
+            "gh run watch 46932993719 --repo owner/repo",
+        ):
+            ledger.run_hook(
+                hook_payload("PostToolUse", bad_rb, {"exit_code": 0}),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=pass_state,
+            )
+        self.assertEqual(
+            ledger.run_hook(
+                hook_payload("Stop"),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=pass_state,
+            ).get("decision"),
+            "block",
+        )
+        # Workflow list/view clears disable readback cleanly.
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh api repos/owner/repo/actions/workflows",
+                {"exit_code": 0},
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=pass_state,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                hook_payload("Stop"),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=pass_state,
+            ),
+            {},
+        )
+
+    def test_git_ref_singular_and_plural_endpoints_pair_for_preflight_and_readback(
+        self,
+    ):
+        valid_sequences = (
+            (
+                "gh api repos/owner/repo/git/ref/heads/review-base/wp1",
+                "gh api -X DELETE repos/owner/repo/git/refs/heads/review-base/wp1",
+                "gh api repos/owner/repo/git/matching-refs/heads/review-base/wp1",
+            ),
+            (
+                "gh api repos/owner/repo/git/ref/heads/feature/demo",
+                "gh api -X PATCH repos/owner/repo/git/refs/heads/feature/demo -f sha=abc123",
+                "gh api repos/owner/repo/git/ref/heads/feature/demo",
+            ),
+            (
+                "gh api repos/owner/repo/git/matching-refs/tags/v1.0.0",
+                "gh api -X DELETE repos/owner/repo/git/refs/tags/v1.0.0",
+                "gh api repos/owner/repo/git/matching-refs/tags/v1.0.0",
+            ),
+        )
+        for seq_idx, (preflight_cmd, write_cmd, readback_cmd) in enumerate(
+            valid_sequences
+        ):
+            for agent in ("codex", "claude", "antigravity"):
+                with self.subTest(seq=seq_idx, agent=agent):
+                    state_dir = str(
+                        Path(self.state_dir) / f"git-ref-{seq_idx}-{agent}"
+                    )
+                    if agent == "antigravity":
+                        def _payload(event, cmd="", step=1):
+                            p = {
+                                "session_id": "agy-gitref-session",
+                                "cwd": "/tmp",
+                                "hook_event_name": event,
+                                "stepIdx": step,
+                            }
+                            if cmd:
+                                p["toolCall"] = {
+                                    "id": f"toolu_{step}",
+                                    "name": "run_command",
+                                    "args": {"CommandLine": cmd},
+                                }
+                            return p
+                    elif agent == "claude":
+                        def _payload(event, cmd="", step=1):
+                            response = (
+                                CLAUDE_BASH_OK if event == "PostToolUse" else None
+                            )
+                            return claude_payload(
+                                event, cmd, response, tool_use_id=f"toolu_{step}"
+                            )
+                    else:
+                        def _payload(event, cmd="", step=1):
+                            response = (
+                                {"exit_code": 0, "stdout": ""}
+                                if event == "PostToolUse"
+                                else None
+                            )
+                            return hook_payload(event, cmd, response)
+
+                    ledger.run_hook(
+                        _payload("PreToolUse", preflight_cmd, step=1),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    ledger.run_hook(
+                        _payload("PostToolUse", preflight_cmd, step=1),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    write_decision = ledger.run_hook(
+                        _payload("PreToolUse", write_cmd, step=2),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    if agent == "antigravity":
+                        self.assertEqual(write_decision, {"decision": "allow"})
+                    else:
+                        self.assertIsNone(write_decision)
+                    ledger.run_hook(
+                        _payload("PostToolUse", write_cmd, step=2),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    ledger.run_hook(
+                        _payload("PreToolUse", readback_cmd, step=3),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    ledger.run_hook(
+                        _payload("PostToolUse", readback_cmd, step=3),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    stop_decision = ledger.run_hook(
+                        _payload("Stop", step=4),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    self.assertEqual(stop_decision, {})
+
+        # Mismatched refs, prefix reads, cross-namespace refs, collection creates,
+        # dynamic endpoints, and non-read matching-refs must not match.
+        mismatch_cases = (
+            (
+                "gh api repos/owner/repo/git/matching-refs/heads/foo",
+                "gh api -X DELETE repos/owner/repo/git/refs/heads/foobar",
+            ),
+            (
+                "gh api repos/owner/repo/git/matching-refs/heads",
+                "gh api -X DELETE repos/owner/repo/git/refs/heads/foo",
+            ),
+            (
+                "gh api repos/owner/repo/git/ref/tags/v1",
+                "gh api -X DELETE repos/owner/repo/git/refs/heads/v1",
+            ),
+            (
+                "gh api repos/owner/repo/git/ref/heads/foo",
+                "gh api -X POST repos/owner/repo/git/refs -f ref=refs/heads/foo -f sha=abc",
+            ),
+            (
+                "gh api repos/owner/repo/git/ref/heads/foo",
+                "gh api -X DELETE repos/owner/repo/git/matching-refs/heads/foo",
+            ),
+            (
+                "gh api repos/owner/repo/git/ref/heads/foo",
+                'gh api -X DELETE "repos/owner/repo/git/refs/heads/$BRANCH"',
+            ),
+        )
+        for idx, (read_cmd, write_cmd) in enumerate(mismatch_cases):
+            with self.subTest(mismatch=idx, write=write_cmd):
+                mismatch_state = str(Path(self.state_dir) / f"git-ref-mismatch-{idx}")
+                ledger.run_hook(
+                    hook_payload("PostToolUse", read_cmd, {"exit_code": 0}),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=mismatch_state,
+                )
+                denied = ledger.run_hook(
+                    hook_payload("PreToolUse", write_cmd),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=mismatch_state,
+                )
+                self.assertEqual(
+                    denied["hookSpecificOutput"]["permissionDecision"], "deny"
+                )
 
 
 def claude_payload(event: str, command: str = "", response=None, **extra):
@@ -4580,6 +5432,146 @@ class ClaudeInstallTests(unittest.TestCase):
         self.settings_path.chmod(0o644)
         ledger.install_claude_hooks(self.settings_path, Path("/opt/ledger.py"), "audit")
         self.assertEqual(self.settings_path.stat().st_mode & 0o777, 0o644)
+
+
+class HeredocAndQuoteFallbackTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.state_dir = str(Path(self.tempdir.name) / "state")
+
+    def tearDown(self):
+        self.tempdir.cleanup()
+
+    def test_powershell_heredoc_and_unclosed_quotes_do_not_crash_hook(self):
+        commands = (
+            'cat > smoke.ps1 <<\'PS1\'\n'
+            '$psi.Arguments = "/d /c `"`"$dest\\Start.cmd`"`""\n'
+            "PS1\n"
+            "echo done",
+            'echo "unterminated quote',
+            "echo 'unterminated single quote",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(ledger.classify_gh_operations(command, "/tmp"), [])
+                result = ledger.run_hook(
+                    hook_payload("PreToolUse", command),
+                    agent="antigravity",
+                    mode="enforce",
+                    explicit_state_dir=self.state_dir,
+                )
+                self.assertEqual(result, {"decision": "allow"})
+
+    def test_quoted_heredoc_literal_gh_text_does_not_false_positive(self):
+        commands = (
+            "cat > notes.txt <<'EOF'\n"
+            "gh pr merge 12 --repo owner/repo\n"
+            "$(gh pr close 13 --repo owner/repo)\n"
+            "EOF\n"
+            "echo ok",
+            'python3 -B - <<\'PY\'\n'
+            'cmd = "gh pr merge 12 --repo owner/repo"\n'
+            "PY",
+            "cat > bash <<'EOF'\n"
+            "gh pr merge 12 --repo owner/repo\n"
+            "EOF",
+            "bash setup.sh && cat > notes.txt <<'EOF'\n"
+            "gh pr merge 12 --repo owner/repo\n"
+            "EOF",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(ledger.classify_gh_operations(command, "/tmp"), [])
+
+    def test_heredoc_with_apostrophe_does_not_hide_subsequent_gh_write(self):
+        command = (
+            "cat > body.md <<'EOF'\n"
+            "George's review note (don't drop this)\n"
+            "EOF\n"
+            "gh pr comment 12 --repo owner/repo --body-file body.md"
+        )
+        ops = ledger.classify_gh_operations(command, "/tmp")
+        self.assertEqual([(op.kind, op.workflow_label) for op in ops], [("write", "owner/repo#12")])
+        denied = ledger.run_hook(
+            hook_payload("PreToolUse", command),
+            agent="antigravity",
+            mode="enforce",
+            explicit_state_dir=self.state_dir,
+        )
+        self.assertEqual(denied["decision"], "deny")
+
+    def test_direct_gh_stdin_heredoc_and_trailing_unclosed_quote_are_classified(self):
+        cases = (
+            (
+                "gh pr comment 12 --repo owner/repo --body-file - <<'EOF'\n"
+                "George's note\n"
+                "EOF",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                'body="$(cat <<\'EOF\'\n'
+                'Note about "unclosed quote\n'
+                "EOF\n"
+                ')"\n'
+                "gh pr merge 12 --repo owner/repo",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                'gh pr merge 12 --repo owner/repo; echo "unterminated',
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "cat <<EOF\n"
+                "George's $(gh pr merge 12 --repo owner/repo)\n"
+                "EOF",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "bash <<'EOF'\n"
+                "gh pr merge 12 --repo owner/repo\n"
+                "EOF",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                'echo "$(bash <<\'EOF\'\n'
+                "gh pr merge 12 --repo owner/repo\n"
+                "EOF\n"
+                ')"',
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "cat <<'EOF' | sh\n"
+                "gh pr merge 12 --repo owner/repo\n"
+                "EOF",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "bash <<'EOF' && cat > note.md <<'EOF2'\n"
+                "gh pr merge 12 --repo owner/repo\n"
+                "EOF\n"
+                "gh pr close 99 --repo owner/repo\n"
+                "EOF2",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "x=$((1 << 4))\n"
+                "gh pr merge 12 --repo owner/repo",
+                [("write", "owner/repo#12")],
+            ),
+            (
+                "cat <<- 'EOF'\n"
+                "\tGeorge's indented note\n"
+                "\tEOF\n"
+                "gh pr merge 12 --repo owner/repo",
+                [("write", "owner/repo#12")],
+            ),
+        )
+        for command, expected in cases:
+            with self.subTest(command=command):
+                ops = ledger.classify_gh_operations(command, "/tmp")
+                self.assertEqual(
+                    [(op.kind, op.workflow_label) for op in ops], expected
+                )
 
 
 if __name__ == "__main__":

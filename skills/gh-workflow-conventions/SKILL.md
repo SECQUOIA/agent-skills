@@ -33,10 +33,18 @@ adding helpers or recommending a different model or effort, read
   Follow applicable restrictions; do not interpret generic workflow authorization
   as permission to disregard a repository's agent-interaction policy. Honor an
   explicit user instruction that supersedes a local guideline.
+- Before merging or releasing, check the governing task and project records for
+  explicit human-review or maintainer-decision requirements beyond hosted checks.
+  Verify evidence of the required review or decision, or a documented exception
+  allowed by policy. Use existing confirmation when it satisfies the requirement.
+  Count model reviews only as technical evidence for these requirements.
 - Carry forward existing authorization. A full workflow request includes its
   documented outputs; “commit and push only,” “draft,” or “do not post” narrows
   them. Do not infer permission for another publication surface, access change,
   destructive cleanup, or an edit to published history.
+- For material with a restricted audience, apply the
+  [recipient and history checks](references/github-writes.md#restricted-audiences)
+  before publishing files, review details, or related Git commits.
 - Before sending private material to an external model or reviewer service,
   check that existing authorization covers that destination and payload.
   Permission for repository writes alone does not establish that scope. Reuse
@@ -95,7 +103,7 @@ adding helpers or recommending a different model or effort, read
 | Cache, process, kernel, or toolchain failures | [Environment troubleshooting](references/environment-troubleshooting.md) |
 | Scratch execution, worktrees, merge results, concurrent checkout use | [Worktrees and checkouts](references/worktrees-and-checkouts.md) |
 | Selecting or assessing verification | [Test quality](references/test-quality.md) |
-| Replacing scientific datasets, freezing research snapshots, verifying generated deliverables, or inventorying personal-record deliveries | [Artifact verification](references/artifact-verification.md) |
+| Replacing scientific datasets, freezing research snapshots, handing off an export, verifying generated deliverables, or inventorying personal-record deliveries | [Artifact verification](references/artifact-verification.md) |
 | Editing, staging, pushing, generated files, cleanup, or branch-deletion policies | [Change hygiene](references/change-hygiene.md) |
 
 ## Available Scripts
@@ -108,10 +116,15 @@ Run bundled helpers with `python3 -B`:
 
 ## Handoff
 
-Report the result, material evidence, and remaining gates concisely. Published
-GitHub text should explain the change or finding in the maintainer's voice; keep
-agent mechanics out unless they affect reproducibility. Do not claim completion
-while required current-head checks remain unverified. Apply the
+Report the result, material evidence, and remaining gates concisely.
+External text and ready-to-send drafts for the user (GitHub, chat, or email)
+should explain the change or finding in the maintainer's voice; keep agent
+mechanics and AI jargon out unless they affect reproducibility. Before drafting
+an announcement that directs recipients to a PR, branch, or remote artifact,
+verify that the referenced files are already pushed and visible there; if they
+remain local, publish them when authorized or mark publication as pending inside
+the draft itself. Do not claim completion while required current-head checks
+remain unverified. Apply the
 [published-PR completion gate](references/ci-and-checks.md) before delivering code
 changes; an individual watch timeout does not complete the workflow. Report each
 target independently when a request names several objects.

@@ -1,6 +1,6 @@
 # Client settings for resource allocation
 
-Reviewed 2026-11-14. Read when translating a workload tier from
+Reviewed 2026-11-14 (Codex and Antigravity controls updated 2026-12-03; Claude Code headless controls updated 2026-12-05). Read when translating a workload tier from
 [resource allocation](resource-allocation.md) into an available client setting.
 These are candidate starting points, not measured SECQUOIA optima or minimum
 requirements. Preserve explicit user model/effort choices; this mapping does not
@@ -8,9 +8,9 @@ switch the primary agent automatically.
 
 | Workload | Codex candidate | Claude Code candidate | Antigravity candidate |
 |---|---|---|---|
-| Ordinary | GPT-6.1 Sol, `medium` | Opus 5.5, `medium` | Gemini 3.8 Flash |
-| Substantive | GPT-6.1 Sol, `high` | Opus 5.5, `high` | Gemini 3.8 Flash (High) or Gemini 4 Argon |
-| Exceptional | Evaluate GPT-6 Astra at `high` or `xhigh` when justified | Retain Opus 5.5 at `high` pending comparison; candidates: `xhigh`, or Fable 5.1 when available and within billing authorization | Gemini 4 Argon, Gemini 4 Carbon, or Gemini 4 Hydrogen |
+| Ordinary | GPT-6.1 Sol, `medium` | Opus 5.5, `medium` | Gemini 4 Carbon (`low`/`medium`) or Gemini 3.8 Flash (where listed) |
+| Substantive | GPT-6.1 Sol, `high` | Opus 5.5, `high` | Gemini 4 Carbon or Gemini 4 Neon |
+| Exceptional | Evaluate GPT-6 Astra at `high` or `xhigh` when justified | Retain Opus 5.5 at `high` pending comparison; candidates: `xhigh`, or Fable 5.1 when available and within billing authorization | Gemini 4 Neon, Gemini 4 Carbon, or Gemini 4 Hydrogen |
 
 Effort labels are not equivalent across models or vendors. Compare representative
 tasks before claiming a gain from `xhigh` or higher effort; an existing setting is
@@ -44,6 +44,17 @@ runtime reported four total slots including the primary; that is an observation,
 not a portable default. A terminal binary may differ from the interactive client;
 check the client that will actually execute the request, not only the one on PATH.
 
+For headless `codex exec` reviews or other read-only assignments, pass an
+explicit `-s read-only` sandbox flag and inspect the startup banner's reported
+`sandbox:` and `approval:` lines rather than relying on a prose "do not modify
+files" instruction or client defaults. On 2026-10-26 (`codex-cli 0.164.0`, still
+current on 2026-12-03), omitting `-s` in a trusted repository started with
+`approval: never` and `sandbox: workspace-write [workdir, /tmp, $TMPDIR]`. Never
+pass `--dangerously-bypass-approvals-and-sandbox` or `-s danger-full-access` for
+a read-only review; if a check requires writable caches or elevated execution,
+run that check in the coordinator's authorized environment or report the
+read-only verification limit separately.
+
 ## Claude Code controls
 
 The Agent tool can request a helper model but has no per-call effort field.
@@ -75,20 +86,33 @@ The `ultrathink` keyword adds an instruction for that turn; it does **not** chan
 the effort value sent to the API. See
 [Claude model and effort controls](https://code.claude.com/docs/en/model-config).
 
+For headless `claude -p` read-only reviews (verified 2026-12-05 on Claude Code
+`2.1.327`), pass explicit tool and permission controls rather than relying on
+client defaults or a prose-only "call no tools" instruction. For strictly
+packet-only source reviews launched from a minimal empty directory, pass
+`--tools "" --permission-mode plan --output-format json` alongside `--model`
+and `--effort`; when read-only local inspection without shell/code execution or
+`WebFetch` is needed, pass `--restricted --permission-mode plan`. Inspect the
+resulting JSON envelope (`is_error`, `permission_denials`, and `modelUsage`
+keys) before trusting the verdict; `--output-format json` buffers output to zero
+bytes until the turn completes, so an empty output file while the process is
+still running is normal rather than a hang.
+
 ## Antigravity controls
 
 A requested reviewer missing from the active client's catalog may be available
 through another installed client. Check those catalogs before reporting it
-unavailable. On 2026-11-14 (`agy` 1.5.9), `agy models` listed
-`gemini-3.8-flash-{low,medium,high}`, `gemini-4-argon-{low,medium,high}`,
-`gemini-4-carbon-{low,medium,high}`, `gemini-4-hydrogen-{low,medium,high,xhigh}`,
-orchestrator aliases (`gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`),
-and hosted third-party models (`claude-sonnet-4-6`, `claude-opus-4-6-thinking`,
-`gpt-oss-120b-medium`). Recheck that live catalog and select the exact ID with
-`agy --model <id>` (with `--effort low|medium|high|xhigh|max` where supported);
-for a model-specific Carbon or Hydrogen request, do not infer its identity from
-a `pro` or orchestrator alias. Keep requested and client-reported identities
-distinct as described below.
+unavailable. On 2026-12-03 (`agy` 1.5.23), `agy models` listed
+`gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`,
+`gemini-4-hydrogen-{low,medium,high,xhigh}`, orchestrator aliases
+(`gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`,
+`gemini-pro-orchestrator-argon`), and hosted third-party models
+(`claude-opus-5-5-{low,medium,high}`, `claude-sonnet-5-5-{low,medium,high}`).
+Recheck that live catalog and select the exact ID with `agy --model <id>`
+(with `--effort low|medium|high|xhigh|max` where supported); for a
+model-specific Neon, Carbon, or Hydrogen request, do not infer its identity
+from a `pro` or orchestrator alias. Keep requested and client-reported
+identities distinct as described below.
 
 Antigravity's `run_command` tool accepts `{CommandLine, IsDaemon, WaitMsBeforeAsync, toolSummary}`
 (there is no model-supplied `BypassSandbox` argument). Terminal sandboxing
@@ -108,7 +132,7 @@ enforcement is required. A no-tools prompt or a response reporting no tools does
 not establish which permissions were available.
 
 Subagents in Antigravity are invoked via `invoke_subagent` with explicit parameters:
-- `Model`: `inherit` (default, keeping the active session model), `flash_lite`, `flash`, or `pro` (for larger reasoning review and complex verification tasks). Native `swarm` (`action: "models"` / `"add"`) additionally accepts exact catalog model IDs when multi-worker board coordination or exact helper model pinning is explicitly warranted.
+- `Model`: `inherit` (default, keeping the active session model), `flash_lite`, `flash`, or `pro`. Treat `pro` as a runtime tier alias rather than a pinned family (in a 2026-12-02 `gemini-4-neon-xhigh` session, `Model="pro"` resolved to `gemini-4-hydrogen-tiered-xhigh`); when a specific model family is requested or excluded, keep `inherit` if the active session matches, or select an exact catalog ID via `agy --model <id>` or native `swarm` (`action: "models"` / `"add"`) when multi-worker board coordination is warranted.
 - `Workspace`: `inherit`, `branch` (isolated copy/branch), or `share` (shared repository worktree).
 - Coordinator-worker communication uses `send_message` with reactive notifications (no polling needed).
 

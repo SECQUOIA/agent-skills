@@ -18,13 +18,31 @@ its own triage evidence comment), full invocation includes that documented updat
 only after matching ownership and identity. This is not permission to rewrite
 arbitrary earlier comments/reviews. Updating a tracker checkbox also edits existing
 text and requires that scope; a coordination request alone does not authorize
-rewriting history.
+rewriting history. When checkbox updates are authorized, tick only items
+satisfied as written; leave partial or narrower work unchecked and record it
+separately rather than rewriting an item's criteria to mark it done.
 
 Permission to attach an artifact to a named object does not authorize a second
 public host, gist, release, or repository. A rejected review request does not
 authorize changing access or substituting an unverified login. Bind named people
 to confirmed accounts before invitations, assignments, or mentions. Verify any
 authorized invitation's permissions and distinguish pending from active access.
+
+## Restricted audiences
+
+For restricted material, verify who can read each destination before pushing,
+posting, or attaching it. Check the source repository or fork and the PR
+repository when they differ. Verify access independently of draft status,
+branch name, and repository visibility. Reuse the existing PR when authorization
+and verified access cover the new material. Share on each surface only what is
+cleared for its audience. Retain restricted files and revealing review details
+in a durable local location while access is uncertain.
+
+Before pushing to the wider audience, inspect the outgoing commit range against
+the verified destination, including intermediate file versions and commit
+messages. A file removed at the tip can still be read in earlier commits.
+If the history contains restricted material, preserve it locally and assemble
+the cleared changes on a branch from verified remote history.
 
 ## Precondition → write → readback
 
@@ -48,6 +66,14 @@ Precondition and readback commands must not contain another shell operation,
 pipeline, or unrelated check; `--jq` projection within `gh` is fine. Do not combine
 read, payload transformation, and write in one pipeline. Reuse a successful read
 query with new variables rather than changing its shape during verification.
+
+For hook-tracked writes, use a numbered per-target read such as `gh pr view`,
+`gh issue view`, or the exact-object REST endpoint (including `git/ref/<ref>` or
+`git/matching-refs/<ref>` for REST `git/refs/<ref>` changes). Pair single-node
+GraphQL mutations such as `resolveReviewThread` one per call with `node(id: ...)`
+preflight and readback. A batched GraphQL read can verify live state while the
+hook records an opaque target. If that triggers an unverified-write alert,
+reread the exact object before handoff or retry.
 
 If transport fails after dispatch, the outcome is ambiguous: read the exact object
 or idempotency marker before retrying. If applied, continue verification; if

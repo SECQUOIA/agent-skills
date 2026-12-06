@@ -121,15 +121,145 @@ class TargetResolutionTests(unittest.TestCase):
                 )
 
     def test_additional_unsupported_mutation_cannot_inherit_a_known_target(self):
-        document = (
+        documents = (
             'mutation { closeIssue(input:{issueId:"I_one"}) { issue { id } } '
-            'resolveReviewThread(input:{threadId:"T_other"}) { clientMutationId } }'
+            'resolveReviewThread(input:{threadId:"T_other"}) { clientMutationId } }',
+            'mutation { closeIssue(input:{issueId:"I_one"}) { issue { id } } '
+            'unrecognized(input:{value:1}) { clientMutationId } }',
+            'mutation { resolveReviewThread(input:{threadId:"PRRT_one"}) { thread { id } } '
+            'unrecognized(input:{value:1}) { clientMutationId } }',
         )
-        operation = self.classify(
-            f"GH_REPO=owner/repo gh api graphql -f {shlex.quote('query=' + document)}"
+        for document in documents:
+            with self.subTest(document=document):
+                operation = self.classify(
+                    f"GH_REPO=owner/repo gh api graphql -f {shlex.quote('query=' + document)}"
+                )
+                self.assertIn(":graphql:", operation.workflow_key)
+                self.assertFalse(operation.read_eligible)
+
+    def test_review_thread_node_id_read_mutation_and_readback_verify_across_clients(
+        self,
+    ):
+        sequences = (
+            (
+                'gh api graphql -f \'query={ node(id:"PRRT_one") { ... on PullRequestReviewThread { id isResolved } } }\'',
+                'gh api graphql -f \'query=mutation { resolveReviewThread(input:{threadId:"PRRT_one"}) { thread { id isResolved } } }\'',
+            ),
+            (
+                "GH_REPO=owner/repo gh api graphql -F id=PRRT_one -f 'query=query($id:ID!) { node(id:$id) { ... on PullRequestReviewThread { id isResolved } } }'",
+                "GH_REPO=owner/repo gh api graphql -F threadId=PRRT_one -f 'query=mutation($threadId:ID!) { unresolveReviewThread(input:{threadId:$threadId}) { thread { id isResolved } } }'",
+            ),
+            (
+                "GH_REPO=owner/repo gh api graphql -F target=PRRT_one -f 'query=query($target:ID!) { node(id:$target) { ... on PullRequestReviewThread { id isResolved } } }'",
+                "GH_REPO=owner/repo gh api graphql -F target=PRRT_one -f 'query=mutation($target:ID!) { resolveReviewThread(input:{threadId:$target}) { thread { id isResolved } } }'",
+            ),
         )
-        self.assertIn(":graphql:", operation.workflow_key)
-        self.assertFalse(operation.read_eligible)
+        for index, (read, write) in enumerate(sequences):
+            for agent in ("codex", "claude"):
+                with self.subTest(index=index, agent=agent):
+                    self.state = str(self.root / f"thread-{index}-{agent}")
+                    self.assert_verified(read, write, agent=agent)
+
+        # Also exercise Antigravity's hook event shape end to end.
+        agy_state = str(self.root / "thread-antigravity")
+        read_cmd, write_cmd = sequences[0]
+        def _agy(event, cmd="", step=1):
+            payload = {
+                "session_id": "agy-thread-session",
+                "cwd": str(self.root),
+                "hook_event_name": event,
+                "stepIdx": step,
+            }
+            if cmd:
+                payload["toolCall"] = {
+                    "id": f"toolu_{step}",
+                    "name": "run_command",
+                    "args": {"CommandLine": cmd},
+                }
+            return payload
+
+        self.assertEqual(
+            ledger.run_hook(
+                _agy("PreToolUse", read_cmd, step=1),
+                agent="antigravity",
+                mode="enforce",
+                explicit_state_dir=agy_state,
+            ),
+            {"decision": "allow"},
+        )
+        ledger.run_hook(
+            _agy("PostToolUse", read_cmd, step=1),
+            agent="antigravity",
+            mode="enforce",
+            explicit_state_dir=agy_state,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                _agy("PreToolUse", write_cmd, step=2),
+                agent="antigravity",
+                mode="enforce",
+                explicit_state_dir=agy_state,
+            ),
+            {"decision": "allow"},
+        )
+        ledger.run_hook(
+            _agy("PostToolUse", write_cmd, step=2),
+            agent="antigravity",
+            mode="enforce",
+            explicit_state_dir=agy_state,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                _agy("PreToolUse", read_cmd, step=3),
+                agent="antigravity",
+                mode="enforce",
+                explicit_state_dir=agy_state,
+            ),
+            {"decision": "allow"},
+        )
+        ledger.run_hook(
+            _agy("PostToolUse", read_cmd, step=3),
+            agent="antigravity",
+            mode="enforce",
+            explicit_state_dir=agy_state,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                _agy("Stop", step=4),
+                agent="antigravity",
+                mode="enforce",
+                explicit_state_dir=agy_state,
+            ),
+            {},
+        )
+        with contextlib.closing(ledger.connect_database(agy_state)) as connection:
+            rows = connection.execute(
+                "SELECT outcome, target_resolution FROM encounters"
+            ).fetchall()
+        self.assertEqual({tuple(row) for row in rows}, {("passed", "tracked_target")})
+
+    def test_review_thread_batched_dynamic_and_mismatched_mutations_fail_closed(self):
+        read = 'GH_REPO=owner/repo gh api graphql -f \'query={ node(id:"PRRT_one") { ... on PullRequestReviewThread { id isResolved } } }\''
+        self.hook("PostToolUse", read)
+        blocked_writes = (
+            # Different thread ID.
+            'GH_REPO=owner/repo gh api graphql -f \'query=mutation { resolveReviewThread(input:{threadId:"PRRT_two"}) { thread { id isResolved } } }\'',
+            # Batched multi-thread aliases.
+            'GH_REPO=owner/repo gh api graphql -f \'query=mutation { t1: resolveReviewThread(input:{threadId:"PRRT_one"}) { thread { id isResolved } } t2: resolveReviewThread(input:{threadId:"PRRT_two"}) { thread { id isResolved } } }\'',
+            # Two aliased root fields even for the same thread ID.
+            'GH_REPO=owner/repo gh api graphql -f \'query=mutation { t1: resolveReviewThread(input:{threadId:"PRRT_one"}) { thread { id isResolved } } t2: unresolveReviewThread(input:{threadId:"PRRT_one"}) { thread { id isResolved } } }\'',
+            # Dynamic shell variable and file-backed variable.
+            'GH_REPO=owner/repo gh api graphql -F threadId="$TID" -f \'query=mutation($threadId:ID!) { resolveReviewThread(input:{threadId:$threadId}) { thread { id isResolved } } }\'',
+            "GH_REPO=owner/repo gh api graphql -F threadId=@id.txt -f 'query=mutation($threadId:ID!) { resolveReviewThread(input:{threadId:$threadId}) { thread { id isResolved } } }'",
+            # Spoofed threadId inside a comment body string literal.
+            'GH_REPO=owner/repo gh api graphql -f \'query=mutation { addComment(input:{body:"threadId:\\"PRRT_one\\""}) { clientMutationId } }\'',
+        )
+        for command in blocked_writes:
+            with self.subTest(command=command):
+                denied = self.hook("PreToolUse", command)
+                self.assertEqual(
+                    denied["hookSpecificOutput"]["permissionDecision"], "deny"
+                )
 
     def test_id_shaped_text_in_a_body_does_not_bind_a_target(self):
         document = 'mutation { addComment(input:{body:"issueId:\\"I_one\\""}) { clientMutationId } }'

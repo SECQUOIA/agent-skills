@@ -65,6 +65,11 @@ including embedded or otherwise nonvisible content. Extract final archives and
 check the receiving service's matching filenames and paths; keep staff-only identity
 maps and audit records outside recipient bundles.
 
+When delivering personalized results, reconcile recipient-visible current values
+and status with the authoritative records and any accompanying import. If
+historical versions are retained, identify the current authoritative result and
+clearly mark earlier values as superseded without changing the preserved originals.
+
 ## Manuscript submission archives
 
 For manuscript source uploads, extract each delivered archive outside the checkout
@@ -136,6 +141,20 @@ page/margins, with visual inspection of borderline pages. OOXML edits require
 package relationships/styles/sections as well as visible text; inherited cover
 headers can affect body pages even when old members remain unchanged.
 
+For a manual export with separate draft and delivery copies, name the exact
+source path, its revision or digest, and the designated output path. Include
+the directories when the copies share a filename. Before accepting the export,
+check that the file at the designated path shows the current content and that
+its cover and running headers match the intended delivery copy, where applicable.
+
+When a native PDF export stalls, consider revising the last accepted tagged PDF
+only when the authorized delivery permits a derived copy and the prior PDF can
+be tied to the pre-edit master. Account for the entire master delta and map the
+intended edits to rendered regions and semantic structure. Compare untouched
+pages and preserved reading order, tags, links, and embedded content with the
+prior rendition. Apply the publication content-leak checks below and record the
+original export and subsequent edits in the handoff.
+
 When concatenating or reordering PDFs for delivery, validate the final file's
 internal link annotations, named destinations, and relevant bookmarks against
 their intended output pages. Assembly can drop destinations or make duplicate
@@ -149,6 +168,16 @@ accessibility descriptions/ActualText, and embedded or associated data such as
 equation MathML. White or hidden source runs can still reveal answers. Preserve
 the intended editable-master convention; sanitize only the authorized publication
 artifact and verify that its visible layout remains intact.
+
+For externally delivered or uploaded artifacts (PDF, OOXML `.docx`/`.xlsx`/`.pptx`,
+or `.ipynb`), inspect and set document metadata to the intended human author and
+title rather than leaving library defaults, generic placeholders, or internal
+build tags exposed. Check both the PDF Info dictionary and XMP metadata stream
+(overwriting or removing conflicting inherited XMP), both OOXML
+`docProps/core.xml` and `docProps/app.xml`, and top-level notebook metadata on
+the delivery copy without stripping required pins or tool fields from editable
+repository masters. Verify the rewritten artifact still opens cleanly with intact
+pages, formulas, or cells.
 
 For README badge/link rendering defects, inspect GitHub's rendered anchors/images
 and actual badge text. HTTP 200 is not proof of the intended label. If GitHub's

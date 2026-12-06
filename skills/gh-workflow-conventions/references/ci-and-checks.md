@@ -92,7 +92,10 @@ does not authorize workflow/settings changes or manual cancellation.
   disclose any heavy tests the draft condition skipped.
 - A green lane with `continue-on-error`, draft gates, or conditional steps may not
   have tested the change. Verify relevant tests executed before citing that lane
-  as coverage. Checks restricted to schedules/manual dispatch do not guard PRs.
+  as coverage. Checks restricted to base pushes, merge queues, tags, schedules, or
+  manual dispatch do not guard PRs; when a PR changes workflows, manifests, or
+  lockfiles consumed only outside PR checks, verify the affected steps or locked
+  install (including peer compatibility under `--no-deps`) before merging.
 - A downstream status can fail because its producer was label-gated or skipped.
   Establish that producer condition before proposing code changes; apply labels
   or rerun gates only within the authorized workflow and report permission limits.

@@ -206,6 +206,7 @@ GH_VALUE_FLAGS = FLAGS_WITH_VALUES | {
     "--tag",
     "--target",
     "--visibility",
+    "--workflow",
     "-A",
     "-B",
     "-L",
@@ -246,8 +247,11 @@ GH_ACTION_VALUE_FLAGS = {
     ("pr", "reopen"): {"-c"},
     ("repo", "create"): {"-d", "-h"},
     ("repo", "edit"): {"-d", "-h"},
+    ("run", "list"): {"-w"},
     ("run", "rerun"): {"-j"},
     ("run", "view"): {"-j"},
+    ("workflow", "run"): {"-r"},
+    ("workflow", "view"): {"-r"},
 }
 
 
@@ -259,10 +263,13 @@ class GhOperation:
     repo_key: str
     summary: str
     read_eligible: bool = False
-    # "issue" or "review" when the write creates a comment whose id the
+    # "issue" or "review" when the write creates one comment whose id the
     # response reveals; the readback rule then also accepts a read of that
     # comment by id (repos/{o}/{r}/issues/comments/{id} or pulls/comments/{id}).
     created_comment_kind: str = ""
+    # True for workflow dispatches (gh workflow run / POST .../dispatches), which
+    # return HTTP 204 without a run ID and verify via workflow/repo run reads.
+    workflow_dispatch: bool = False
 
 
 def utc_now() -> datetime:
@@ -399,10 +406,18 @@ def connect_database(explicit_state_dir: str | None = None) -> sqlite3.Connectio
     directory = state_directory(explicit_state_dir)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     database = directory / "encounters.sqlite3"
-    connection = sqlite3.connect(database, timeout=2)
+    connection = sqlite3.connect(database, timeout=5)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("PRAGMA busy_timeout=2000")
+    connection.execute("PRAGMA busy_timeout=5000")
+    mode_row = connection.execute("PRAGMA journal_mode").fetchone()
+    current_mode = str(mode_row[0]).lower() if mode_row else ""
+    if current_mode != "wal":
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            # Fall back to SQLite's existing journal mode on filesystems or
+            # concurrent hook bursts where switching to WAL hits disk I/O or lock errors.
+            pass
     connection.executescript("""
         CREATE TABLE IF NOT EXISTS encounters (
             id INTEGER PRIMARY KEY,
@@ -1210,7 +1225,10 @@ def _tokenize_shell(command: str) -> list[str]:
         lexer.commenters = ""
         return list(lexer)
     except ValueError:
-        return shlex.split(command.replace("\n", ";"), posix=False)
+        try:
+            return shlex.split(command.replace("\n", ";"), posix=False)
+        except ValueError:
+            return [word.value for word in _tokenize_shell_words(command)]
 
 
 def _gh_token(token: str) -> str | None:
@@ -2377,6 +2395,328 @@ def _executable_shell_position(
     return _inline_shell_environment(prefix, initial)
 
 
+@dataclass(frozen=True)
+class _ExtractedHeredoc:
+    body: str
+    quoted: bool
+    shell_context: _ExecutionContext | None
+
+
+def _parse_heredoc_delimiter(
+    command: str, start: int
+) -> tuple[str, bool, bool, int] | None:
+    """Parse a static heredoc operator starting at ``<<`` (excluding ``<<<``)."""
+    if not command.startswith("<<", start) or command.startswith("<<<", start):
+        return None
+    index = start + 2
+    strip_tabs = False
+    if index < len(command) and command[index] == "-":
+        strip_tabs = True
+        index += 1
+    while index < len(command) and command[index] in " \t":
+        index += 1
+    if index >= len(command) or command[index] in "\r\n;&|()<>":
+        return None
+    chars: list[str] = []
+    quoted = False
+    while index < len(command):
+        char = command[index]
+        if char in " \t\r\n;&|()<>":
+            break
+        if char == "'":
+            quoted = True
+            end = command.find("'", index + 1)
+            if end < 0 or "\n" in command[index + 1 : end]:
+                return None
+            chars.append(command[index + 1 : end])
+            index = end + 1
+            continue
+        if char == '"':
+            quoted = True
+            index += 1
+            while index < len(command) and command[index] != '"':
+                if command[index] == "\n":
+                    return None
+                if command[index] == "\\" and index + 1 < len(command):
+                    index += 1
+                chars.append(command[index])
+                index += 1
+            if index >= len(command):
+                return None
+            index += 1
+            continue
+        if char == "\\" and index + 1 < len(command) and command[index + 1] != "\n":
+            quoted = True
+            chars.append(command[index + 1])
+            index += 2
+            continue
+        if char in "$`":
+            return None
+        chars.append(char)
+        index += 1
+    delimiter = "".join(chars)
+    if not delimiter:
+        return None
+    return delimiter, strip_tabs, quoted, index
+
+
+def _heredoc_command_substitutions(body: str) -> Iterable[str]:
+    """Yield executable ``$(...)`` and backtick substitutions from an unquoted heredoc body."""
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char == "\\" and index + 1 < len(body):
+            index += 2
+            continue
+        if char == "`":
+            end = index + 1
+            while end < len(body):
+                if body[end] == "\\":
+                    end += 2
+                    continue
+                if body[end] == "`":
+                    yield body[index + 1 : end]
+                    index = end + 1
+                    break
+                end += 1
+            else:
+                return
+            continue
+        if char == "$" and index + 1 < len(body) and body[index + 1] == "(":
+            start = index + 2
+            end = start
+            depth = 1
+            inner_quote = ""
+            while end < len(body):
+                inner = body[end]
+                if inner == "\\" and inner_quote != "'":
+                    end += 2
+                    continue
+                if inner_quote == "'":
+                    if inner == "'":
+                        inner_quote = ""
+                    end += 1
+                    continue
+                if inner == "'" and not inner_quote:
+                    inner_quote = "'"
+                elif inner == '"':
+                    inner_quote = (
+                        ""
+                        if inner_quote == '"'
+                        else ('"' if not inner_quote else inner_quote)
+                    )
+                elif not inner_quote and inner == "(":
+                    depth += 1
+                elif not inner_quote and inner == ")":
+                    depth -= 1
+                    if depth == 0:
+                        yield body[start:end]
+                        index = end + 1
+                        break
+                end += 1
+            else:
+                return
+            continue
+        index += 1
+
+
+def _heredoc_shell_context(
+    before_text: str, after_text: str, initial: _ExecutionContext
+) -> _ExecutionContext | None:
+    """Return execution context if a shell interpreter owns the heredoc's pipeline."""
+    before_words = _tokenize_shell_words(before_text)
+    before_start = 0
+    for index in range(len(before_words) - 1, -1, -1):
+        word = before_words[index]
+        if word.command_boundary and word.value not in {"|", "|&"}:
+            before_start = index + 1
+            break
+    after_words = _tokenize_shell_words(after_text)
+    after_end = len(after_words)
+    for index, word in enumerate(after_words):
+        if word.command_boundary and word.value not in {"|", "|&"}:
+            after_end = index
+            break
+    pipeline_words = before_words[before_start:] + after_words[:after_end]
+    for index, word in enumerate(pipeline_words):
+        if Path(word.value).name not in {"bash", "dash", "ksh", "sh", "zsh"}:
+            continue
+        context = _executable_shell_position(pipeline_words, index, initial)
+        if context is not None:
+            return context
+    return None
+
+
+def _extract_shell_heredocs(
+    command: str, initial: _ExecutionContext
+) -> tuple[str, list[_ExtractedHeredoc]]:
+    """Strip terminated static heredoc bodies from outer shell text while preserving executable bodies."""
+    if "<<" not in command:
+        return command, []
+    output: list[str] = []
+    heredocs: list[_ExtractedHeredoc] = []
+    pending: list[tuple[str, bool, bool, int, int, str]] = []
+    subshell_frames: list[tuple[str, int, int]] = []
+    quote = ""
+    word_start = True
+    line_start = 0
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if char == "\\" and quote != "'" and index + 1 < len(command):
+            output.append(char)
+            output.append(command[index + 1])
+            word_start = False
+            index += 2
+            continue
+        if quote:
+            if (
+                quote == '"'
+                and command.startswith("$(", index)
+                and not command.startswith("$((", index)
+            ):
+                output.append("$(")
+                subshell_frames.append((quote, 0, len(output)))
+                quote = ""
+                word_start = True
+                index += 2
+                continue
+            output.append(char)
+            if char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            word_start = False
+            output.append(char)
+            index += 1
+            continue
+        if char == "#" and word_start:
+            end = command.find("\n", index)
+            if end < 0:
+                output.append(command[index:])
+                break
+            output.append(command[index:end])
+            index = end
+            continue
+        if command.startswith("$((", index) or (
+            word_start and command.startswith("((", index)
+        ):
+            arith_start = index
+            open_len = 3 if command.startswith("$((", index) else 2
+            scan = index + open_len
+            depth = 1
+            while scan < len(command) and depth > 0:
+                if command.startswith("((", scan):
+                    depth += 1
+                    scan += 2
+                elif command.startswith("))", scan):
+                    depth -= 1
+                    scan += 2
+                else:
+                    scan += 1
+            output.append(command[arith_start:scan])
+            word_start = False
+            index = scan
+            continue
+        if subshell_frames and char == "(":
+            saved_quote, paren_depth, frame_start = subshell_frames[-1]
+            subshell_frames[-1] = (saved_quote, paren_depth + 1, frame_start)
+            output.append(char)
+            word_start = True
+            index += 1
+            continue
+        if subshell_frames and char == ")":
+            saved_quote, paren_depth, frame_start = subshell_frames[-1]
+            if paren_depth > 0:
+                subshell_frames[-1] = (saved_quote, paren_depth - 1, frame_start)
+                word_start = True
+            else:
+                subshell_frames.pop()
+                quote = saved_quote
+                word_start = False
+            output.append(char)
+            index += 1
+            continue
+        if command.startswith("<<", index):
+            parsed = _parse_heredoc_delimiter(command, index)
+            if parsed is not None:
+                delimiter, strip_tabs, quoted, next_index = parsed
+                scope_start = (
+                    max(line_start, subshell_frames[-1][2])
+                    if subshell_frames
+                    else line_start
+                )
+                pending.append(
+                    (
+                        delimiter,
+                        strip_tabs,
+                        quoted,
+                        len(output),
+                        scope_start,
+                        command[index:next_index],
+                    )
+                )
+                output.append(" ")
+                word_start = True
+                index = next_index
+                continue
+        if char == "\n":
+            line_end = len(output)
+            output.append("\n")
+            line_start = len(output)
+            word_start = True
+            index += 1
+            if pending:
+                probe = index
+                staged: list[_ExtractedHeredoc] = []
+                all_terminated = True
+                for delimiter, strip_tabs, quoted, out_pos, scope_start, _ in pending:
+                    body_lines: list[str] = []
+                    found = False
+                    while probe < len(command):
+                        end = command.find("\n", probe)
+                        end = len(command) if end < 0 else end
+                        raw_line = command[probe:end]
+                        probe = end + (end < len(command))
+                        candidate = raw_line.rstrip("\r")
+                        if (candidate.lstrip("\t") if strip_tabs else candidate) == delimiter:
+                            found = True
+                            break
+                        body_lines.append(raw_line)
+                    if not found:
+                        all_terminated = False
+                        break
+                    shell_context = _heredoc_shell_context(
+                        "".join(output[scope_start:out_pos]),
+                        "".join(output[out_pos + 1 : line_end]),
+                        initial,
+                    )
+                    staged.append(
+                        _ExtractedHeredoc(
+                            body="\n".join(body_lines),
+                            quoted=quoted,
+                            shell_context=shell_context,
+                        )
+                    )
+                if all_terminated:
+                    heredocs.extend(staged)
+                    index = probe
+                else:
+                    for _, _, _, out_pos, _, raw_redir in pending:
+                        output[out_pos] = raw_redir
+                pending.clear()
+            continue
+        word_start = char in " \t\r\n;&|()<>"
+        output.append(char)
+        index += 1
+    if pending:
+        for _, _, _, out_pos, _, raw_redir in pending:
+            output[out_pos] = raw_redir
+    return "".join(output), heredocs
+
+
 def _segments_containing_gh(
     command: str,
     *,
@@ -2388,8 +2728,9 @@ def _segments_containing_gh(
 ) -> Iterable[tuple[list[str], bool, _ExecutionContext]]:
     initial = initial or _ExecutionContext(environment={})
     current = initial
-    tokens = _tokenize_shell(command)
-    shell_words = _tokenize_shell_words(command)
+    outer_command, heredocs = _extract_shell_heredocs(command, initial)
+    tokens = _tokenize_shell(outer_command)
+    shell_words = _tokenize_shell_words(outer_command)
     # Only transfer provenance when both parsers agree on every word. Synthetic
     # env -S reconstruction is deliberately excluded: quoting added by shlex.join
     # cannot prove that the original shell did not interpolate a remainder.
@@ -2406,7 +2747,7 @@ def _segments_containing_gh(
             for token, word in zip(tokens, shell_words, strict=True)
         ]
     if depth < MAX_NESTED_SHELL_DEPTH:
-        for substitution in _command_substitutions(command):
+        for substitution in _command_substitutions(outer_command):
             yield from _segments_containing_gh(
                 substitution,
                 depth=depth + 1,
@@ -2414,6 +2755,25 @@ def _segments_containing_gh(
                 read_context_eligible=read_context_eligible,
                 initial=initial,
             )
+        for heredoc in heredocs:
+            if heredoc.shell_context is not None:
+                yield from _segments_containing_gh(
+                    heredoc.body,
+                    depth=depth + 1,
+                    env_expansion_depth=env_expansion_depth,
+                    read_context_eligible=read_context_eligible,
+                    initial=heredoc.shell_context,
+                    literal_context_known=literal_context_known and heredoc.quoted,
+                )
+            elif not heredoc.quoted:
+                for substitution in _heredoc_command_substitutions(heredoc.body):
+                    yield from _segments_containing_gh(
+                        substitution,
+                        depth=depth + 1,
+                        env_expansion_depth=env_expansion_depth,
+                        read_context_eligible=read_context_eligible,
+                        initial=initial,
+                    )
         shell_tokens = [word.value for word in shell_words]
         for index, word in enumerate(shell_words):
             if Path(word.value).name not in {"bash", "dash", "ksh", "sh", "zsh"}:
@@ -2856,6 +3216,16 @@ def _target_digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:20]
 
 
+GRAPHQL_NODE_ID_FIELDS = (
+    "pullRequestId",
+    "issueId",
+    "subjectId",
+    "repositoryId",
+    "threadId",
+    "id",
+)
+
+
 def _graphql_bound_target_fields(tokens: list[str], cwd: str | None) -> set[str]:
     queries = _graphql_query_texts(tokens, cwd)
     if len(queries) != 1 or not queries[0][1]:
@@ -2872,13 +3242,7 @@ def _graphql_bound_target_fields(tokens: list[str], cwd: str | None) -> set[str]
     operation_text = _graphql_operation_text(query)
     bound_fields = {
         key
-        for key in {
-            "pullRequestId",
-            "issueId",
-            "subjectId",
-            "repositoryId",
-            "id",
-        }
+        for key in GRAPHQL_NODE_ID_FIELDS
         if re.search(rf"\b{re.escape(key)}\s*:\s*\${re.escape(key)}\b", operation_text)
     }
     repository_call = re.search(
@@ -2957,7 +3321,7 @@ def _graphql_node_target(tokens: list[str], cwd: str | None) -> str | None:
         return None
     targets = set()
     for index, key in enumerate(lexemes[:-2]):
-        if key not in {"pullRequestId", "issueId", "subjectId", "repositoryId", "id"}:
+        if key not in GRAPHQL_NODE_ID_FIELDS:
             continue
         if lexemes[index + 1] != ":":
             continue
@@ -3093,14 +3457,12 @@ def _operation_has_dynamic_scope(tokens: list[str]) -> bool:
                     "owner",
                     "name",
                     "number",
-                    "pullRequestId",
-                    "issueId",
-                    "subjectId",
-                    "repositoryId",
-                    "id",
+                    *GRAPHQL_NODE_ID_FIELDS,
                 )
             )
         return False
+    if group == "run" and action == "list":
+        return _dynamic_shell_value(_flag_value(tokens, "--workflow", "-w"))
     return _dynamic_shell_value(_immediate_target(tokens, group, action))
 
 
@@ -3192,6 +3554,68 @@ def _repo_and_target(
         if run_match:
             repo, run_id = run_match.groups()
             return repo, f"run:{_target_digest(run_id)}", f"{repo}:run:{run_id}"
+        if kind == "read":
+            runs_list_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/actions/runs$", normalized_endpoint
+            )
+            if runs_list_match:
+                repo = runs_list_match.group(1)
+                return repo, "run:list", f"{repo}:run:list"
+            workflows_list_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/actions/workflows$", normalized_endpoint
+            )
+            if workflows_list_match:
+                repo = workflows_list_match.group(1)
+                return repo, "workflow:list", f"{repo}:workflow:list"
+            workflow_runs_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/actions/workflows/([^/]+)/runs$",
+                normalized_endpoint,
+            )
+            if workflow_runs_match:
+                repo, workflow_id = workflow_runs_match.groups()
+                return (
+                    repo,
+                    f"workflow-runs:{_target_digest(workflow_id)}",
+                    f"{repo}:workflow:{workflow_id}:runs",
+                )
+            workflow_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/actions/workflows/([^/]+)$",
+                normalized_endpoint,
+            )
+            if workflow_match:
+                repo, workflow_id = workflow_match.groups()
+                return (
+                    repo,
+                    f"workflow:{_target_digest(workflow_id)}",
+                    f"{repo}:workflow:{workflow_id}",
+                )
+        elif kind == "write":
+            workflow_write_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/actions/workflows/([^/]+)/(?:dispatches|enable|disable)$",
+                normalized_endpoint,
+            )
+            if workflow_write_match:
+                repo, workflow_id = workflow_write_match.groups()
+                return (
+                    repo,
+                    f"workflow:{_target_digest(workflow_id)}",
+                    f"{repo}:workflow:{workflow_id}",
+                )
+        git_ref_match = re.search(
+            r"(?:^|/)repos/([^/]+/[^/]+)/git/refs?/(.+)$", normalized_endpoint
+        )
+        if not git_ref_match and kind == "read":
+            git_ref_match = re.search(
+                r"(?:^|/)repos/([^/]+/[^/]+)/git/matching-refs/(.+)$",
+                normalized_endpoint,
+            )
+        if git_ref_match:
+            repo, git_ref = git_ref_match.groups()
+            return (
+                repo,
+                f"git-ref:{_target_digest(git_ref)}",
+                f"{repo}:git/ref/{git_ref}",
+            )
         collection_match = re.search(
             r"(?:^|/)repos/([^/]+/[^/]+)/(pulls|issues)$", normalized_endpoint
         )
@@ -3215,6 +3639,16 @@ def _repo_and_target(
             f"{repo}:api:{category}",
         )
 
+    if group == "run" and action == "list":
+        workflow_filter = _flag_value(tokens, "--workflow", "-w")
+        if workflow_filter:
+            if _dynamic_shell_value(workflow_filter):
+                return repo, "dynamic:workflow", f"{repo}:workflow:dynamic target"
+            return (
+                repo,
+                f"workflow-runs:{_target_digest(workflow_filter)}",
+                f"{repo}:workflow:{workflow_filter}:runs",
+            )
     target = _immediate_target(tokens, group, action)
     if _dynamic_shell_value(target):
         return repo, f"dynamic:{group}", f"{repo}:{group}:dynamic target"
@@ -3311,9 +3745,33 @@ def classify_gh_operations(command: str, cwd: str) -> list[GhOperation]:
                     if kind == "write"
                     else ""
                 ),
+                workflow_dispatch=(
+                    _is_workflow_dispatch(tokens, group, action, target)
+                    if kind == "write"
+                    else False
+                ),
             )
         )
     return operations
+
+
+def _is_workflow_dispatch(
+    tokens: list[str], group: str, action: str, target: str
+) -> bool:
+    if re.fullmatch(r"workflow:[0-9a-f]{20}", target) is None:
+        return False
+    if group == "workflow" and action == "run":
+        return True
+    if group != "api":
+        return False
+    endpoint = _api_endpoint(tokens).split("?", 1)[0].strip("/")
+    return (
+        re.search(
+            r"(?:^|/)repos/[^/]+/[^/]+/actions/workflows/[^/]+/dispatches$",
+            endpoint,
+        )
+        is not None
+    )
 
 
 def _created_comment_kind(tokens: list[str], group: str, action: str) -> str:
@@ -3337,9 +3795,9 @@ _COMMENT_ANCHORS = {
 
 
 def _created_comment_readback_keys(
-    payload: dict[str, Any], operation: GhOperation
+    payload: dict[str, Any], operation: GhOperation, *, agent: str = ""
 ) -> str:
-    """Key of the comment a successful write created, read from its response.
+    """Key of the comment or created object a successful write produced.
 
     The prescribed readback of a new comment is the endpoint of the comment itself
     (issues/comments/{id} or pulls/comments/{id}), which carries no issue or
@@ -3347,23 +3805,79 @@ def _created_comment_readback_keys(
     id the write returned. Prefer the html_url anchor, then the first top-level
     "id" field, then a bare integer (such as --jq .id output). Ambiguous
     responses yield nothing rather than a guess.
+
+    Antigravity's PostToolUse hook contract omits ``tool_response`` entirely, so
+    neither comment IDs nor newly created PR/issue numbers can be parsed from
+    its hook payload. For Antigravity when ``tool_response`` is absent, record
+    a repo- and kind-scoped fallback token (``:any``) consumed at most once per
+    subsequent matching readback command.
     """
     kind = operation.created_comment_kind
-    if not kind:
-        return ""
-    text = _bounded_tool_response_text(payload).replace("\\/", "/")
-    anchors = set(_COMMENT_ANCHORS[kind].findall(text))
-    if len(anchors) == 1:
-        comment_id = next(iter(anchors))
-    else:
-        first_id = re.search(r'"id"\s*:\s*(\d+)', text)
-        if first_id:
-            comment_id = first_id.group(1)
-        elif re.fullmatch(r"\s*\d+\s*", text or " "):
-            comment_id = text.strip()
+    if kind:
+        text = _bounded_tool_response_text(payload).replace("\\/", "/")
+        anchors = set(_COMMENT_ANCHORS[kind].findall(text))
+        if len(anchors) == 1:
+            comment_id = next(iter(anchors))
         else:
-            return ""
-    return f"{operation.repo_key}:{kind}-comment:id:{comment_id}"
+            first_id = re.search(r'"id"\s*:\s*(\d+)', text)
+            if first_id:
+                comment_id = first_id.group(1)
+            elif re.fullmatch(r"\s*\d+\s*", text or " "):
+                comment_id = text.strip()
+            else:
+                comment_id = ""
+        if comment_id:
+            return f"{operation.repo_key}:{kind}-comment:id:{comment_id}"
+        if agent == "antigravity" and payload.get("tool_response") is None:
+            return f"{operation.repo_key}:{kind}-comment:any"
+        return ""
+    create_group = _creation_group(operation)
+    if (
+        create_group is not None
+        and agent == "antigravity"
+        and payload.get("tool_response") is None
+    ):
+        target_kind = "pull" if create_group == "pr" else "issue"
+        return f"{operation.repo_key}:{target_kind}:any"
+    return _static_workflow_readback_keys(operation)
+
+
+def _static_workflow_readback_keys(operation: GhOperation) -> str:
+    workflow_match = _CONCRETE_WORKFLOW_KEY.match(operation.workflow_key)
+    if workflow_match is None:
+        return ""
+    prefix, digest = workflow_match.group("prefix", "digest")
+    if operation.workflow_dispatch:
+        return (
+            f"{prefix}:workflow-runs:{digest} "
+            f"{prefix}:run:list "
+            f"{prefix}:run:any"
+        )
+    return f"{prefix}:workflow:list"
+
+
+def _matches_fallback_readback(
+    pending_repo_key: str, accepted_keys: set[str], read: GhOperation
+) -> bool:
+    if read.repo_key != pending_repo_key:
+        return False
+    read_keys = _equivalent_workflow_keys(read.workflow_key)
+    for suffix, prefix in (
+        ("issue-comment:any", "issue-comment:id:"),
+        ("review-comment:any", "review-comment:id:"),
+        ("pull:any", "pull:number:"),
+        ("issue:any", "issue:number:"),
+    ):
+        if f"{pending_repo_key}:{suffix}" in accepted_keys and any(
+            key.startswith(f"{pending_repo_key}:{prefix}") for key in read_keys
+        ):
+            return True
+    if (
+        f"{pending_repo_key}:run:any" in accepted_keys
+        and _CONCRETE_RUN_KEY.match(read.workflow_key) is not None
+    ):
+        return True
+    return False
 
 
 def _creation_group(operation: GhOperation) -> str | None:
@@ -3497,6 +4011,9 @@ _NUMBERED_TARGET_KEY = re.compile(
 )
 _JOB_RUN_KEY = re.compile(r"^(?P<prefix>github:[^:]+:[^:]+):run:job:[0-9a-f]{20}$")
 _CONCRETE_RUN_KEY = re.compile(r"^(?P<prefix>github:[^:]+:[^:]+):run:[0-9a-f]{20}$")
+_CONCRETE_WORKFLOW_KEY = re.compile(
+    r"^(?P<prefix>github:[^:]+:[^:]+):workflow:(?P<digest>[0-9a-f]{20})$"
+)
 
 
 def _equivalent_workflow_keys(workflow_key: str) -> tuple[str, ...]:
@@ -3528,11 +4045,25 @@ def _preflight_seen(
     session_id: str,
     turn_id: str,
     workflow_key: str,
+    *,
+    workflow_dispatch: bool = False,
 ) -> bool:
     for key in _equivalent_workflow_keys(workflow_key):
         row = _activity(connection, session_id, turn_id, key)
         if row is not None and row["preflight_seen"]:
             return True
+    workflow_match = _CONCRETE_WORKFLOW_KEY.match(workflow_key)
+    if workflow_match is not None:
+        prefix, digest = workflow_match.group("prefix", "digest")
+        candidate_keys = [f"{prefix}:workflow:list"]
+        if workflow_dispatch:
+            candidate_keys.extend(
+                (f"{prefix}:workflow-runs:{digest}", f"{prefix}:run:list")
+            )
+        for key in candidate_keys:
+            row = _activity(connection, session_id, turn_id, key)
+            if row is not None and row["preflight_seen"]:
+                return True
     job_match = _JOB_RUN_KEY.match(workflow_key)
     if job_match is not None:
         prefix = job_match.group("prefix")
@@ -3622,6 +4153,7 @@ def _increment_create_attempt(
     session_id: str,
     turn_id: str,
     operation: GhOperation,
+    readback_keys: str | None = None,
 ) -> None:
     row = _activity(connection, session_id, turn_id, operation.workflow_key)
     pending_count = int(row["pending_count"]) if row is not None else 0
@@ -3638,6 +4170,7 @@ def _increment_create_attempt(
         preflight_seen=0,
         pending_write=1,
         pending_summary=operation.summary,
+        readback_keys=readback_keys,
     )
     connection.execute(
         """
@@ -4263,7 +4796,13 @@ def _pre_tool_use(
         violations = [
             op
             for op in writes
-            if not _preflight_seen(connection, session_id, turn_id, op.workflow_key)
+            if not _preflight_seen(
+                connection,
+                session_id,
+                turn_id,
+                op.workflow_key,
+                workflow_dispatch=op.workflow_dispatch,
+            )
         ]
         denied = mode == "enforce" and bool(violations)
         outcome = "prevented" if denied else "escaped"
@@ -4310,6 +4849,8 @@ def _pre_tool_use(
                         preflight_seen=0,
                         pending_write=1,
                         pending_summary=operation.summary,
+                        readback_keys=_static_workflow_readback_keys(operation)
+                        or None,
                     )
     if not violations:
         if agent == "antigravity":
@@ -4406,6 +4947,7 @@ def _post_tool_use(
                         preflight_seen=0,
                         pending_write=1,
                         pending_summary=write.summary,
+                        readback_keys=_static_workflow_readback_keys(write) or None,
                     )
             labels = sorted({write.workflow_label for write in writes})
             if creation_writes:
@@ -4468,7 +5010,48 @@ def _post_tool_use(
                         preflight_seen=1,
                     )
 
-        for pending in pending_before:
+        def _record_readback_cleared(pending_row: sqlite3.Row) -> None:
+            pending_operation = GhOperation(
+                kind="write",
+                workflow_key=pending_row["workflow_key"],
+                workflow_label=pending_row["workflow_label"],
+                repo_key=pending_row["repo_key"],
+                summary=pending_row["pending_summary"],
+            )
+            if (
+                _creation_group(pending_operation) is not None
+                and int(pending_row["pending_count"] or 0) > 1
+            ):
+                _consume_create_attempt(
+                    connection,
+                    session_id=session_id,
+                    turn_id=str(pending_row["turn_id"]),
+                    operation=pending_operation,
+                )
+            else:
+                _upsert_activity(
+                    connection,
+                    session_id=session_id,
+                    turn_id=str(pending_row["turn_id"]),
+                    operation=pending_operation,
+                    pending_write=0,
+                    pending_summary="",
+                    readback_keys="",
+                )
+            record_encounter(
+                connection,
+                rule_id="GH-WRITE-READBACK-001",
+                workflow_id=pending_row["workflow_key"],
+                workflow_label=pending_row["workflow_label"],
+                agent=agent,
+                outcome="passed",
+                revision=revision,
+                detail="Separate post-write readback observed.",
+                **_payload_runtime(payload),
+            )
+
+        exact_matched_pending_indexes: set[int] = set()
+        for pending_idx, pending in enumerate(pending_before):
             pending_key = str(pending["workflow_key"])
             accepted_keys = set(_equivalent_workflow_keys(pending_key))
             accepted_keys.update(str(pending["readback_keys"] or "").split())
@@ -4487,40 +5070,43 @@ def _post_tool_use(
                 None,
             )
             if matching_read:
-                pending_operation = GhOperation(
-                    kind="write",
-                    workflow_key=pending["workflow_key"],
-                    workflow_label=pending["workflow_label"],
-                    repo_key=pending["repo_key"],
-                    summary=pending["pending_summary"],
-                )
-                _upsert_activity(
-                    connection,
-                    session_id=session_id,
-                    turn_id=str(pending["turn_id"]),
-                    operation=pending_operation,
-                    pending_write=0,
-                    pending_summary="",
-                )
-                record_encounter(
-                    connection,
-                    rule_id="GH-WRITE-READBACK-001",
-                    workflow_id=pending["workflow_key"],
-                    workflow_label=pending["workflow_label"],
-                    agent=agent,
-                    outcome="passed",
-                    revision=revision,
-                    detail="Separate post-write readback observed.",
-                    **_payload_runtime(payload),
-                )
+                exact_matched_pending_indexes.add(pending_idx)
+                _record_readback_cleared(pending)
+
+        consumed_fallback_reads: set[int] = set()
+        for pending_idx, pending in enumerate(pending_before):
+            if pending_idx in exact_matched_pending_indexes:
+                continue
+            accepted_keys = set(str(pending["readback_keys"] or "").split())
+            if not accepted_keys:
+                continue
+            pending_repo_key = str(pending["repo_key"])
+            matched_read_idx = next(
+                (
+                    read_idx
+                    for read_idx, read in enumerate(reads)
+                    if read_idx not in consumed_fallback_reads
+                    and _matches_fallback_readback(
+                        pending_repo_key, accepted_keys, read
+                    )
+                ),
+                None,
+            )
+            if matched_read_idx is not None:
+                consumed_fallback_reads.add(matched_read_idx)
+                _record_readback_cleared(pending)
 
         for write in writes:
+            readback_keys = _created_comment_readback_keys(
+                payload, write, agent=agent
+            )
             if _creation_group(write) is not None and not has_tool_mapping:
                 _increment_create_attempt(
                     connection,
                     session_id=session_id,
                     turn_id=turn_id,
                     operation=write,
+                    readback_keys=readback_keys,
                 )
             else:
                 _upsert_activity(
@@ -4531,7 +5117,7 @@ def _post_tool_use(
                     preflight_seen=0,
                     pending_write=1,
                     pending_summary=write.summary,
-                    readback_keys=_created_comment_readback_keys(payload, write),
+                    readback_keys=readback_keys,
                 )
         if creation_writes:
             _mark_tool_event_completed(connection, session_id, tool_use_id)
@@ -5284,12 +5870,20 @@ def _command_hook(args: argparse.Namespace) -> int:
         return 1
     if getattr(args, "event", None):
         payload.setdefault("hook_event_name", args.event)
-    output = run_hook(
-        payload,
-        agent=args.agent,
-        mode=args.mode,
-        explicit_state_dir=args.state_dir,
-    )
+    try:
+        output = run_hook(
+            payload,
+            agent=args.agent,
+            mode=args.mode,
+            explicit_state_dir=args.state_dir,
+        )
+    except sqlite3.OperationalError as error:
+        if args.mode != "audit":
+            raise
+        print(f"encounter ledger audit skipped ({error})", file=sys.stderr)
+        if args.agent == "antigravity":
+            print("{}")
+        return 0
     if output is not None:
         print(json.dumps(output, separators=(",", ":")))
     elif args.agent == "antigravity":
