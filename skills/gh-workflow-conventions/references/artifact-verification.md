@@ -169,6 +169,16 @@ equation MathML. White or hidden source runs can still reveal answers. Preserve
 the intended editable-master convention; sanitize only the authorized publication
 artifact and verify that its visible layout remains intact.
 
+For externally delivered or uploaded artifacts (PDF, OOXML `.docx`/`.xlsx`/`.pptx`,
+or `.ipynb`), inspect and set document metadata to the intended human author and
+title rather than leaving library defaults, generic placeholders, or internal
+build tags exposed. Check both the PDF Info dictionary and XMP metadata stream
+(overwriting or removing conflicting inherited XMP), both OOXML
+`docProps/core.xml` and `docProps/app.xml`, and top-level notebook metadata on
+the delivery copy without stripping required pins or tool fields from editable
+repository masters. Verify the rewritten artifact still opens cleanly with intact
+pages, formulas, or cells.
+
 For README badge/link rendering defects, inspect GitHub's rendered anchors/images
 and actual badge text. HTTP 200 is not proof of the intended label. If GitHub's
 image proxy disagrees with the canonical image, check both before editing source;
