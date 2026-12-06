@@ -1,6 +1,6 @@
 # Client settings for resource allocation
 
-Reviewed 2026-11-14 (Codex and Antigravity controls updated 2026-12-03). Read when translating a workload tier from
+Reviewed 2026-11-14 (Codex and Antigravity controls updated 2026-12-03; Claude Code headless controls updated 2026-12-05). Read when translating a workload tier from
 [resource allocation](resource-allocation.md) into an available client setting.
 These are candidate starting points, not measured SECQUOIA optima or minimum
 requirements. Preserve explicit user model/effort choices; this mapping does not
@@ -85,6 +85,18 @@ Session model/effort controls and saved per-model settings belong to the client.
 The `ultrathink` keyword adds an instruction for that turn; it does **not** change
 the effort value sent to the API. See
 [Claude model and effort controls](https://code.claude.com/docs/en/model-config).
+
+For headless `claude -p` read-only reviews (verified 2026-12-05 on Claude Code
+`2.1.327`), pass explicit tool and permission controls rather than relying on
+client defaults or a prose-only "call no tools" instruction. For strictly
+packet-only source reviews launched from a minimal empty directory, pass
+`--tools "" --permission-mode plan --output-format json` alongside `--model`
+and `--effort`; when read-only local inspection without shell/code execution or
+`WebFetch` is needed, pass `--restricted --permission-mode plan`. Inspect the
+resulting JSON envelope (`is_error`, `permission_denials`, and `modelUsage`
+keys) before trusting the verdict; `--output-format json` buffers output to zero
+bytes until the turn completes, so an empty output file while the process is
+still running is normal rather than a hang.
 
 ## Antigravity controls
 
