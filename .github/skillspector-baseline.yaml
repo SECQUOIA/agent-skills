@@ -5,15 +5,15 @@
 version: 2
 scanner_version: 2.13.4
 fingerprints:
-- hash: sha256:c7d944938a7175d171f924f038cf26dbd403e67b193558c508de51f1736f44d9
+- hash: sha256:2646f6b1bb66b9749e756f1585de695785b102647492665caa11b2fb997c139f
   rule_id: AST4
   file: scripts/encounter_ledger.py
   reason: shell=False fixed-argument git rev-parse HEAD lookup on a local repository ancestor directory.
-- hash: sha256:03e9652cfc6bfe84c946b38357769318c8b0b277aefd264e5afa467fde17cb80
+- hash: sha256:8d92ed6e2d79f5a40e21728e55a3b28f068cf56872412ce82806c0a8cc12fe6a
   rule_id: AST4
   file: scripts/encounter_ledger.py
   reason: shell=False fixed-argument git config remote.origin.url lookup with a 2-second timeout.
-- hash: sha256:e5d4f1099d031eb04f79b3c75c23609f0082ae51bda0b1070608fa9508a8bf6f
+- hash: sha256:14aea331358226d85f70a49c186562b4313746f2aea247c1e6f4b462d0ab33db
   rule_id: AST7
   file: scripts/encounter_ledger.py
   reason: getattr(args, field, None) reads parsed CLI Namespace attributes restricted to the constant
@@ -26,7 +26,7 @@ fingerprints:
   rule_id: AST4
   file: scripts/plan_integration.py
   reason: shell=False git merge-base --is-ancestor check in plan_integration.py.
-- hash: sha256:51c55c97a9a8b807cf1c16f0def63eda24163958a887439341a4becc28dcfcf2
+- hash: sha256:adeccebfea09a86974641c5ba42c11eba1f9c561a4931678932c3c6eb616dbc2
   rule_id: TT2
   file: scripts/encounter_ledger.py
   reason: Copies the local SQLite encounter ledger into a private temporary snapshot directory for consistent
@@ -46,7 +46,7 @@ fingerprints:
   file: agents/openai.yaml
   reason: OpenAI sidecar prompt describes explicit user-invoked skill maintenance rather than autonomous
     runtime self-modification.
-- hash: sha256:7e63798abeb70aacda133773361efbd1f431a25a4978571a528455849320d0d2
+- hash: sha256:a221d87b1806b1b55acbf9192c6622a85319a397cc7681937f08e4ccd710919c
   rule_id: P6
   file: scripts/encounter_ledger.py
   reason: CLI argparse help text ('show rules eligible for lessons review') refers to workflow encounter
