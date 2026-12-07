@@ -57,9 +57,12 @@ spec after execution. Recheck native build identity separately from kernel ident
 Black worker sockets, Jupyter kernel ports, and browser-backed image export can
 fail before performing the check under a sandbox. Retry the same intended command
 with available, authorized process permissions; do not claim a static read or
-fast mode substitutes for the omitted execution. Likewise an optional solver's
-availability probe may need to launch a process: distinguish executable discovery,
-sandbox denial, and license failure.
+fast mode substitutes for the omitted execution. Likewise an optional solver's availability probe may need to launch a process:
+distinguish executable discovery, sandbox denial, TLS/proxy CA-bundle errors
+(for example, a native WLS/HTTPS client failing `unable to get local issuer certificate`
+when it requires its own CA-bundle variable such as `GRB_CAFILE="$SSL_CERT_FILE"`
+rather than `SSL_CERT_FILE`), and license failure; never misreport a CA-bundle
+mismatch as an invalid/expired license or disable TLS certificate verification.
 
 ## Process diagnostics
 
