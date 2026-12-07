@@ -71,8 +71,12 @@ For hook-tracked writes, use a numbered per-target read such as `gh pr view`,
 `gh issue view`, or the exact-object REST endpoint (including `git/ref/<ref>` or
 `git/matching-refs/<ref>` for REST `git/refs/<ref>` changes). Pair single-node
 GraphQL mutations such as `resolveReviewThread` one per call with `node(id: ...)`
-preflight and readback. A batched GraphQL read can verify live state while the
-hook records an opaque target. If that triggers an unverified-write alert,
+preflight and readback. For repository creation (`gh repo create <owner>/<name>`
+or REST `POST orgs/<owner>/repos`), inspect `gh repo list <owner>` or
+`GET orgs/<owner>/repos` (or `users/<owner>/repos`) first, and verify the
+created repository with `gh repo view <owner>/<name>` or
+`GET repos/<owner>/<name>`. A batched GraphQL read can verify live state while
+the hook records an opaque target. If that triggers an unverified-write alert,
 reread the exact object before handoff or retry.
 
 If transport fails after dispatch, the outcome is ambiguous: read the exact object
