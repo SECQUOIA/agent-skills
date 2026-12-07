@@ -3560,6 +3560,125 @@ class EncounterLedgerTests(unittest.TestCase):
                     {},
                 )
 
+    def test_antigravity_sequential_creates_reset_pending_count_between_readbacks(self):
+        cases = (
+            (
+                "gh issue list --repo owner/repo",
+                "gh issue create --repo owner/repo --title item --body b",
+                (
+                    "gh api repos/owner/repo/issues/43",
+                    "gh issue view 44 --repo owner/repo",
+                    "gh api repos/owner/repo/issues/45",
+                ),
+                "owner/repo:issue:create",
+            ),
+            (
+                "gh pr list --repo owner/repo",
+                "gh pr create --repo owner/repo --title item --body b",
+                (
+                    "gh pr view 101 --repo owner/repo",
+                    "gh pr view 102 --repo owner/repo",
+                    "gh pr view 103 --repo owner/repo",
+                ),
+                "owner/repo:pr:create",
+            ),
+        )
+        for idx, (preflight, create_cmd, readbacks, label) in enumerate(cases):
+            with self.subTest(label=label):
+                state_dir = Path(self.temporary.name) / f"ag_seq_create_{idx}"
+                conv_id = f"ag-seq-create-{idx}"
+                step = 1
+                for readback in readbacks:
+                    self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, step)
+                    step += 1
+                    self.assertEqual(
+                        self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, step),
+                        {"decision": "allow"},
+                    )
+                    self._antigravity_tool(state_dir, conv_id, "PostToolUse", create_cmd, step)
+                    step += 1
+                    self._antigravity_tool(state_dir, conv_id, "PostToolUse", readback, step)
+                    step += 1
+                    conn = ledger.connect_database(str(state_dir))
+                    try:
+                        row = conn.execute(
+                            "SELECT pending_write, pending_count FROM hook_activity WHERE workflow_label = ?",
+                            (label,),
+                        ).fetchone()
+                    finally:
+                        conn.close()
+                    self.assertIsNotNone(row)
+                    self.assertEqual((row["pending_write"], row["pending_count"]), (0, 0))
+
+                stop_payload = {
+                    "conversationId": conv_id,
+                    "workspacePaths": ["/tmp/test-repo"],
+                    "hook_event_name": "Stop",
+                    "executionNum": 1,
+                    "terminationReason": "NO_TOOL_CALL",
+                }
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    ),
+                    {},
+                )
+                conn = ledger.connect_database(str(state_dir))
+                try:
+                    rows = {
+                        row["rule_id"]: (row["outcome"], row["attempts"])
+                        for row in conn.execute(
+                            "SELECT rule_id, outcome, attempts FROM encounters WHERE workflow_label = ?",
+                            (label,),
+                        ).fetchall()
+                    }
+                finally:
+                    conn.close()
+                self.assertEqual(rows["GH-LIVE-STATE-001"], ("passed", len(readbacks)))
+                self.assertEqual(rows["GH-WRITE-READBACK-001"], ("passed", len(readbacks)))
+
+    def test_increment_create_attempt_ignores_stale_pending_count_when_not_pending(self):
+        state_dir = Path(self.temporary.name) / "stale_pending_count"
+        conv_id = "ag-stale-pending-count"
+        preflight = "gh issue list --repo owner/repo"
+        create_cmd = "gh issue create --repo owner/repo --title one --body b"
+        readback = "gh issue view 77 --repo owner/repo"
+
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 1)
+        # Simulate a legacy row left with pending_write=0 and stale pending_count=1.
+        conn = ledger.connect_database(str(state_dir))
+        try:
+            conn.execute(
+                """
+                UPDATE hook_activity
+                SET pending_write = 0, pending_count = 1
+                WHERE workflow_label = 'owner/repo:issue:create'
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(
+            self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 2),
+            {"decision": "allow"},
+        )
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", create_cmd, 2)
+        conn = ledger.connect_database(str(state_dir))
+        try:
+            row = conn.execute(
+                "SELECT pending_write, pending_count FROM hook_activity WHERE workflow_label = 'owner/repo:issue:create'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual((row["pending_write"], row["pending_count"]), (1, 1))
+        # A single readback clears it completely and lets the next preflight register.
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", readback, 3)
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 4)
+        self.assertEqual(
+            self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 5),
+            {"decision": "allow"},
+        )
+
     def test_connect_database_tolerates_wal_operational_error(self):
         state_dir = Path(self.temporary.name) / "wal_fallback"
         real_connect = ledger.sqlite3.connect

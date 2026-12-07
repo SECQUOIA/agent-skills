@@ -4378,6 +4378,7 @@ def _upsert_activity(
                 repo_key = excluded.repo_key,
                 preflight_seen = CASE WHEN ? IS NULL THEN hook_activity.preflight_seen ELSE ? END,
                 pending_write = CASE WHEN ? IS NULL THEN hook_activity.pending_write ELSE ? END,
+                pending_count = CASE WHEN ? = 0 THEN 0 ELSE hook_activity.pending_count END,
                 pending_summary = CASE WHEN ? IS NULL THEN hook_activity.pending_summary ELSE ? END,
                 readback_keys = CASE WHEN ? IS NULL THEN hook_activity.readback_keys ELSE ? END,
                 updated_at = excluded.updated_at
@@ -4397,6 +4398,7 @@ def _upsert_activity(
                 preflight_seen,
                 pending_write,
                 pending_write,
+                pending_write,
                 pending_summary,
                 pending_summary,
                 readback_keys,
@@ -4414,7 +4416,9 @@ def _increment_create_attempt(
     readback_keys: str | None = None,
 ) -> None:
     row = _activity(connection, session_id, turn_id, operation.workflow_key)
-    pending_count = int(row["pending_count"]) if row is not None else 0
+    pending_count = (
+        int(row["pending_count"]) if (row is not None and row["pending_write"]) else 0
+    )
     if row is not None and row["pending_write"] and pending_count == 0:
         # Rows created by an older runner predate pending_count. Treat a
         # pending legacy create as one outstanding attempt before adding this
