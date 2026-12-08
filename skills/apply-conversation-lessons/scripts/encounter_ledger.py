@@ -3936,6 +3936,44 @@ _COMMENT_ANCHORS = {
 }
 
 
+def _antigravity_fallback_readback_keys(operation: GhOperation) -> str:
+    """Repo- and kind-scoped fallback readback token for Antigravity hooks.
+
+    Antigravity's hook payloads omit ``tool_response`` entirely, and backgrounded
+    commands may never emit a ``PostToolUse`` completion event. Recording this
+    token lets a subsequent exact view/GET readback clear the pending write
+    without weakening ``GH-WRITE-READBACK-001`` or allowing list reads to clear
+    unverified creation writes.
+    """
+    if operation.created_comment_kind:
+        return f"{operation.repo_key}:{operation.created_comment_kind}-comment:any"
+    create_group = _creation_group(operation)
+    if create_group is not None:
+        target_kind = (
+            "pull"
+            if create_group == "pr"
+            else "repo"
+            if create_group == "repo"
+            else "issue"
+        )
+        return f"{operation.repo_key}:{target_kind}:any"
+    return ""
+
+
+def _pre_write_readback_keys(
+    operation: GhOperation, *, agent: str = ""
+) -> str | None:
+    keys: list[str] = []
+    static_keys = _static_workflow_readback_keys(operation)
+    if static_keys:
+        keys.extend(static_keys.split())
+    if agent == "antigravity":
+        fallback = _antigravity_fallback_readback_keys(operation)
+        if fallback and fallback not in keys:
+            keys.append(fallback)
+    return " ".join(keys) if keys else None
+
+
 def _created_comment_readback_keys(
     payload: dict[str, Any], operation: GhOperation, *, agent: str = ""
 ) -> str:
@@ -3971,7 +4009,7 @@ def _created_comment_readback_keys(
         if comment_id:
             return f"{operation.repo_key}:{kind}-comment:id:{comment_id}"
         if agent == "antigravity" and payload.get("tool_response") is None:
-            return f"{operation.repo_key}:{kind}-comment:any"
+            return _antigravity_fallback_readback_keys(operation)
         return ""
     create_group = _creation_group(operation)
     if (
@@ -3979,14 +4017,7 @@ def _created_comment_readback_keys(
         and agent == "antigravity"
         and payload.get("tool_response") is None
     ):
-        target_kind = (
-            "pull"
-            if create_group == "pr"
-            else "repo"
-            if create_group == "repo"
-            else "issue"
-        )
-        return f"{operation.repo_key}:{target_kind}:any"
+        return _antigravity_fallback_readback_keys(operation)
     return _static_workflow_readback_keys(operation)
 
 
@@ -5066,6 +5097,18 @@ def _pre_tool_use(
                 workflow_dispatch=op.workflow_dispatch,
             )
         ]
+        pending_create_labels = sorted(
+            {
+                op.workflow_label
+                for op in violations
+                if _creation_group(op) is not None
+                and (
+                    (row := _activity(connection, session_id, turn_id, op.workflow_key))
+                    is not None
+                    and int(row["pending_write"] or 0) == 1
+                )
+            }
+        )
         denied = mode == "enforce" and bool(violations)
         outcome = "prevented" if denied else "escaped"
         for operation in violations:
@@ -5101,6 +5144,9 @@ def _pre_tool_use(
                         session_id=session_id,
                         turn_id=turn_id,
                         operation=operation,
+                        readback_keys=_pre_write_readback_keys(
+                            operation, agent=agent
+                        ),
                     )
                 else:
                     _invalidate_owner_repo_create_preflight(
@@ -5114,8 +5160,9 @@ def _pre_tool_use(
                         preflight_seen=0,
                         pending_write=1,
                         pending_summary=operation.summary,
-                        readback_keys=_static_workflow_readback_keys(operation)
-                        or None,
+                        readback_keys=_pre_write_readback_keys(
+                            operation, agent=agent
+                        ),
                     )
     if not violations:
         if agent == "antigravity":
@@ -5137,6 +5184,13 @@ def _pre_tool_use(
         reason = (
             f"Run and inspect a separate live-state read before writing to {labels}."
         )
+        if pending_create_labels:
+            pending_text = ", ".join(pending_create_labels)
+            reason += (
+                f" A prior write to {pending_text} still needs readback first "
+                "(verify the created object with a separate view/GET read before "
+                "running a fresh list preflight)."
+            )
         if unresolved:
             reason += " Some targets are unresolved; those checks are coverage gaps, not demonstrated violations."
     if mode == "enforce":
@@ -5202,6 +5256,9 @@ def _post_tool_use(
                         session_id=session_id,
                         turn_id=turn_id,
                         operation=write,
+                        readback_keys=_pre_write_readback_keys(
+                            write, agent=agent
+                        ),
                     )
                 else:
                     _invalidate_owner_repo_create_preflight(
@@ -5215,7 +5272,9 @@ def _post_tool_use(
                         preflight_seen=0,
                         pending_write=1,
                         pending_summary=write.summary,
-                        readback_keys=_static_workflow_readback_keys(write) or None,
+                        readback_keys=_pre_write_readback_keys(
+                            write, agent=agent
+                        ),
                     )
             labels = sorted({write.workflow_label for write in writes})
             if creation_writes:

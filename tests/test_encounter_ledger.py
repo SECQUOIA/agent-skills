@@ -3679,6 +3679,131 @@ class EncounterLedgerTests(unittest.TestCase):
             {"decision": "allow"},
         )
 
+    def test_antigravity_backgrounded_create_and_comment_clears_via_readback(self):
+        cases = (
+            (
+                "gh issue list --repo owner/repo",
+                "gh issue create --repo owner/repo --title one --body b",
+                "gh issue view 47 --repo owner/repo",
+                "owner/repo:issue:create",
+                True,
+            ),
+            (
+                "gh pr list --repo owner/repo",
+                "gh pr create --repo owner/repo --title one --body b",
+                "gh pr view 59 --repo owner/repo",
+                "owner/repo:pr:create",
+                True,
+            ),
+            (
+                "gh repo list owner",
+                "gh api orgs/owner/repos --method POST --input payload.json",
+                "gh repo view owner/new-repo",
+                "owner:repo:create",
+                True,
+            ),
+            (
+                "gh issue view 10 --repo owner/repo",
+                "gh issue comment 10 --repo owner/repo --body done",
+                "gh api repos/owner/repo/issues/comments/999",
+                "owner/repo#10",
+                False,
+            ),
+        )
+        for idx, (preflight, write_cmd, readback, label, is_create) in enumerate(cases):
+            with self.subTest(label=label):
+                state_dir = Path(self.temporary.name) / f"ag_bg_write_{idx}"
+                conv_id = f"ag-bg-write-{idx}"
+                stop_payload = {
+                    "conversationId": conv_id,
+                    "workspacePaths": ["/tmp/test-repo"],
+                    "hook_event_name": "Stop",
+                    "executionNum": 1,
+                    "terminationReason": "NO_TOOL_CALL",
+                }
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 1)
+                # PreToolUse fires, then Antigravity backgrounds the command so no PostToolUse arrives.
+                self.assertEqual(
+                    self._antigravity_tool(state_dir, conv_id, "PreToolUse", write_cmd, 2),
+                    {"decision": "allow"},
+                )
+                # Stop must still block termination until readback happens.
+                stop_before = ledger.run_hook(
+                    stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                )
+                self.assertEqual(stop_before.get("decision"), "continue")
+
+                if is_create:
+                    # A list read alone must not clear the pending creation write or re-arm preflight.
+                    self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 3)
+                    denied_second = self._antigravity_tool(
+                        state_dir, conv_id, "PreToolUse", write_cmd, 4
+                    )
+                    self.assertEqual(denied_second["decision"], "deny")
+                    self.assertIn("still needs readback first", denied_second["reason"])
+
+                # Exact view/GET readback clears the backgrounded write cleanly.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", readback, 5)
+                conn = ledger.connect_database(str(state_dir))
+                try:
+                    row = conn.execute(
+                        "SELECT pending_write, pending_count FROM hook_activity WHERE workflow_label = ?",
+                        (label,),
+                    ).fetchone()
+                finally:
+                    conn.close()
+                self.assertIsNotNone(row)
+                self.assertEqual((row["pending_write"], row["pending_count"]), (0, 0))
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    ),
+                    {},
+                )
+                # After readback + fresh preflight, another write succeeds.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 6)
+                self.assertEqual(
+                    self._antigravity_tool(state_dir, conv_id, "PreToolUse", write_cmd, 7),
+                    {"decision": "allow"},
+                )
+
+    def test_create_denial_explains_pending_readback_when_list_cannot_rearm_preflight(self):
+        state_dir = Path(self.temporary.name) / "create_pending_reason"
+        conv_id = "ag-create-pending-reason"
+        preflight = "gh pr list --repo owner/repo"
+        create_cmd = "gh pr create --repo owner/repo --title one --body b"
+        readback = "gh pr view 59 --repo owner/repo"
+
+        # Without any prior pending write, denial asks only for a separate live-state read.
+        first_denied = self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 1)
+        self.assertEqual(first_denied["decision"], "deny")
+        self.assertIn("Run and inspect a separate live-state read", first_denied["reason"])
+        self.assertNotIn("still needs readback first", first_denied["reason"])
+
+        # Complete one creation without reading it back, then run gh pr list again.
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 2)
+        self.assertEqual(
+            self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 3),
+            {"decision": "allow"},
+        )
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", create_cmd, 3)
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 4)
+
+        # Second create denial must explain that the prior pending write needs readback first.
+        pending_denied = self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 5)
+        self.assertEqual(pending_denied["decision"], "deny")
+        self.assertIn("Run and inspect a separate live-state read", pending_denied["reason"])
+        self.assertIn("still needs readback first", pending_denied["reason"])
+        self.assertIn("owner/repo:pr:create", pending_denied["reason"])
+
+        # Reading back the created PR and re-running list unblocks the next create.
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", readback, 6)
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 7)
+        self.assertEqual(
+            self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 8),
+            {"decision": "allow"},
+        )
+
     def test_connect_database_tolerates_wal_operational_error(self):
         state_dir = Path(self.temporary.name) / "wal_fallback"
         real_connect = ledger.sqlite3.connect
