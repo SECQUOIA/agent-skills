@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import shlex
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -350,6 +351,45 @@ class TargetResolutionTests(unittest.TestCase):
                 ),
                 "tracked_target",
             )
+
+    def test_repo_creation_implicit_owner_and_dynamic_names_stay_unresolved(self):
+        cwd_repo = self.root / "cwd_repo"
+        cwd_repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(cwd_repo)], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(cwd_repo), "remote", "add", "origin", "https://github.com/owner/repo.git"],
+            check=True,
+            capture_output=True,
+        )
+        unresolved_repo_creates = (
+            "gh repo create only-name --private",
+            "gh repo create",
+            'gh repo create "$ORG/new-repo" --private',
+            "gh api --method POST user/repos -f name=new-repo",
+            'gh api --method POST orgs/SECQUOIA/repos -f name="$REPO"',
+            "gh api --method POST orgs/SECQUOIA/repos -f name=@name.txt",
+            "gh api --method POST orgs/SECQUOIA/repos -f name=bad/name",
+        )
+        for command in unresolved_repo_creates:
+            with self.subTest(command=command):
+                operation = ledger.classify_gh_operations(command, str(cwd_repo))[0]
+                self.assertEqual(
+                    ledger._target_resolution(
+                        operation.workflow_key, operation.workflow_label
+                    ),
+                    "unresolved_target",
+                )
+                self.assertNotIn("owner/repo", operation.workflow_label)
+        dynamic_list = ledger.classify_gh_operations(
+            'gh api "orgs/$ORG/repos"', str(cwd_repo)
+        )[0]
+        self.assertFalse(dynamic_list.read_eligible)
+        self.assertEqual(
+            ledger._target_resolution(
+                dynamic_list.workflow_key, dynamic_list.workflow_label
+            ),
+            "unresolved_target",
+        )
 
     def test_legacy_uncertainty_inference_is_read_only_and_history_is_preserved(self):
         with contextlib.closing(ledger.connect_database(self.state)) as connection:

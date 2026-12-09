@@ -8,6 +8,7 @@ import json
 import os
 import shlex
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -3559,6 +3560,250 @@ class EncounterLedgerTests(unittest.TestCase):
                     {},
                 )
 
+    def test_antigravity_sequential_creates_reset_pending_count_between_readbacks(self):
+        cases = (
+            (
+                "gh issue list --repo owner/repo",
+                "gh issue create --repo owner/repo --title item --body b",
+                (
+                    "gh api repos/owner/repo/issues/43",
+                    "gh issue view 44 --repo owner/repo",
+                    "gh api repos/owner/repo/issues/45",
+                ),
+                "owner/repo:issue:create",
+            ),
+            (
+                "gh pr list --repo owner/repo",
+                "gh pr create --repo owner/repo --title item --body b",
+                (
+                    "gh pr view 101 --repo owner/repo",
+                    "gh pr view 102 --repo owner/repo",
+                    "gh pr view 103 --repo owner/repo",
+                ),
+                "owner/repo:pr:create",
+            ),
+        )
+        for idx, (preflight, create_cmd, readbacks, label) in enumerate(cases):
+            with self.subTest(label=label):
+                state_dir = Path(self.temporary.name) / f"ag_seq_create_{idx}"
+                conv_id = f"ag-seq-create-{idx}"
+                step = 1
+                for readback in readbacks:
+                    self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, step)
+                    step += 1
+                    self.assertEqual(
+                        self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, step),
+                        {"decision": "allow"},
+                    )
+                    self._antigravity_tool(state_dir, conv_id, "PostToolUse", create_cmd, step)
+                    step += 1
+                    self._antigravity_tool(state_dir, conv_id, "PostToolUse", readback, step)
+                    step += 1
+                    conn = ledger.connect_database(str(state_dir))
+                    try:
+                        row = conn.execute(
+                            "SELECT pending_write, pending_count FROM hook_activity WHERE workflow_label = ?",
+                            (label,),
+                        ).fetchone()
+                    finally:
+                        conn.close()
+                    self.assertIsNotNone(row)
+                    self.assertEqual((row["pending_write"], row["pending_count"]), (0, 0))
+
+                stop_payload = {
+                    "conversationId": conv_id,
+                    "workspacePaths": ["/tmp/test-repo"],
+                    "hook_event_name": "Stop",
+                    "executionNum": 1,
+                    "terminationReason": "NO_TOOL_CALL",
+                }
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    ),
+                    {},
+                )
+                conn = ledger.connect_database(str(state_dir))
+                try:
+                    rows = {
+                        row["rule_id"]: (row["outcome"], row["attempts"])
+                        for row in conn.execute(
+                            "SELECT rule_id, outcome, attempts FROM encounters WHERE workflow_label = ?",
+                            (label,),
+                        ).fetchall()
+                    }
+                finally:
+                    conn.close()
+                self.assertEqual(rows["GH-LIVE-STATE-001"], ("passed", len(readbacks)))
+                self.assertEqual(rows["GH-WRITE-READBACK-001"], ("passed", len(readbacks)))
+
+    def test_increment_create_attempt_ignores_stale_pending_count_when_not_pending(self):
+        state_dir = Path(self.temporary.name) / "stale_pending_count"
+        conv_id = "ag-stale-pending-count"
+        preflight = "gh issue list --repo owner/repo"
+        create_cmd = "gh issue create --repo owner/repo --title one --body b"
+        readback = "gh issue view 77 --repo owner/repo"
+
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 1)
+        # Simulate a legacy row left with pending_write=0 and stale pending_count=1.
+        conn = ledger.connect_database(str(state_dir))
+        try:
+            conn.execute(
+                """
+                UPDATE hook_activity
+                SET pending_write = 0, pending_count = 1
+                WHERE workflow_label = 'owner/repo:issue:create'
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(
+            self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 2),
+            {"decision": "allow"},
+        )
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", create_cmd, 2)
+        conn = ledger.connect_database(str(state_dir))
+        try:
+            row = conn.execute(
+                "SELECT pending_write, pending_count FROM hook_activity WHERE workflow_label = 'owner/repo:issue:create'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual((row["pending_write"], row["pending_count"]), (1, 1))
+        # A single readback clears it completely and lets the next preflight register.
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", readback, 3)
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 4)
+        self.assertEqual(
+            self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 5),
+            {"decision": "allow"},
+        )
+
+    def test_antigravity_backgrounded_create_and_comment_clears_via_readback(self):
+        cases = (
+            (
+                "gh issue list --repo owner/repo",
+                "gh issue create --repo owner/repo --title one --body b",
+                "gh issue view 47 --repo owner/repo",
+                "owner/repo:issue:create",
+                True,
+            ),
+            (
+                "gh pr list --repo owner/repo",
+                "gh pr create --repo owner/repo --title one --body b",
+                "gh pr view 59 --repo owner/repo",
+                "owner/repo:pr:create",
+                True,
+            ),
+            (
+                "gh repo list owner",
+                "gh api orgs/owner/repos --method POST --input payload.json",
+                "gh repo view owner/new-repo",
+                "owner:repo:create",
+                True,
+            ),
+            (
+                "gh issue view 10 --repo owner/repo",
+                "gh issue comment 10 --repo owner/repo --body done",
+                "gh api repos/owner/repo/issues/comments/999",
+                "owner/repo#10",
+                False,
+            ),
+        )
+        for idx, (preflight, write_cmd, readback, label, is_create) in enumerate(cases):
+            with self.subTest(label=label):
+                state_dir = Path(self.temporary.name) / f"ag_bg_write_{idx}"
+                conv_id = f"ag-bg-write-{idx}"
+                stop_payload = {
+                    "conversationId": conv_id,
+                    "workspacePaths": ["/tmp/test-repo"],
+                    "hook_event_name": "Stop",
+                    "executionNum": 1,
+                    "terminationReason": "NO_TOOL_CALL",
+                }
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 1)
+                # PreToolUse fires, then Antigravity backgrounds the command so no PostToolUse arrives.
+                self.assertEqual(
+                    self._antigravity_tool(state_dir, conv_id, "PreToolUse", write_cmd, 2),
+                    {"decision": "allow"},
+                )
+                # Stop must still block termination until readback happens.
+                stop_before = ledger.run_hook(
+                    stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                )
+                self.assertEqual(stop_before.get("decision"), "continue")
+
+                if is_create:
+                    # A list read alone must not clear the pending creation write or re-arm preflight.
+                    self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 3)
+                    denied_second = self._antigravity_tool(
+                        state_dir, conv_id, "PreToolUse", write_cmd, 4
+                    )
+                    self.assertEqual(denied_second["decision"], "deny")
+                    self.assertIn("still needs readback first", denied_second["reason"])
+
+                # Exact view/GET readback clears the backgrounded write cleanly.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", readback, 5)
+                conn = ledger.connect_database(str(state_dir))
+                try:
+                    row = conn.execute(
+                        "SELECT pending_write, pending_count FROM hook_activity WHERE workflow_label = ?",
+                        (label,),
+                    ).fetchone()
+                finally:
+                    conn.close()
+                self.assertIsNotNone(row)
+                self.assertEqual((row["pending_write"], row["pending_count"]), (0, 0))
+                self.assertEqual(
+                    ledger.run_hook(
+                        stop_payload, agent="antigravity", mode="enforce", explicit_state_dir=str(state_dir)
+                    ),
+                    {},
+                )
+                # After readback + fresh preflight, another write succeeds.
+                self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 6)
+                self.assertEqual(
+                    self._antigravity_tool(state_dir, conv_id, "PreToolUse", write_cmd, 7),
+                    {"decision": "allow"},
+                )
+
+    def test_create_denial_explains_pending_readback_when_list_cannot_rearm_preflight(self):
+        state_dir = Path(self.temporary.name) / "create_pending_reason"
+        conv_id = "ag-create-pending-reason"
+        preflight = "gh pr list --repo owner/repo"
+        create_cmd = "gh pr create --repo owner/repo --title one --body b"
+        readback = "gh pr view 59 --repo owner/repo"
+
+        # Without any prior pending write, denial asks only for a separate live-state read.
+        first_denied = self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 1)
+        self.assertEqual(first_denied["decision"], "deny")
+        self.assertIn("Run and inspect a separate live-state read", first_denied["reason"])
+        self.assertNotIn("still needs readback first", first_denied["reason"])
+
+        # Complete one creation without reading it back, then run gh pr list again.
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 2)
+        self.assertEqual(
+            self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 3),
+            {"decision": "allow"},
+        )
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", create_cmd, 3)
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 4)
+
+        # Second create denial must explain that the prior pending write needs readback first.
+        pending_denied = self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 5)
+        self.assertEqual(pending_denied["decision"], "deny")
+        self.assertIn("Run and inspect a separate live-state read", pending_denied["reason"])
+        self.assertIn("still needs readback first", pending_denied["reason"])
+        self.assertIn("owner/repo:pr:create", pending_denied["reason"])
+
+        # Reading back the created PR and re-running list unblocks the next create.
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", readback, 6)
+        self._antigravity_tool(state_dir, conv_id, "PostToolUse", preflight, 7)
+        self.assertEqual(
+            self._antigravity_tool(state_dir, conv_id, "PreToolUse", create_cmd, 8),
+            {"decision": "allow"},
+        )
+
     def test_connect_database_tolerates_wal_operational_error(self):
         state_dir = Path(self.temporary.name) / "wal_fallback"
         real_connect = ledger.sqlite3.connect
@@ -4534,6 +4779,381 @@ class EncounterLedgerTests(unittest.TestCase):
                 self.assertEqual(
                     denied["hookSpecificOutput"]["permissionDecision"], "deny"
                 )
+
+    def _init_git_repo(self, name: str, remote_url: str = "https://github.com/owner/repo.git") -> str:
+        repo_dir = Path(self.state_dir) / name
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "init", "-q", str(repo_dir)],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "remote", "add", "origin", remote_url],
+            check=True,
+            capture_output=True,
+        )
+        return str(repo_dir)
+
+    def test_repo_creation_pairs_with_owner_listing_preflight_and_exact_readback(
+        self,
+    ):
+        cwd_repo = self._init_git_repo("cwd-repo")
+        valid_sequences = (
+            (
+                "gh repo list SECQUOIA --limit 50",
+                'gh repo create SECQUOIA/new-repo --private --description "Demo" '
+                "--source /tmp/src --remote origin --push",
+                "gh repo view SECQUOIA/new-repo --json nameWithOwner,isPrivate",
+            ),
+            (
+                'gh api "orgs/SECQUOIA/repos?per_page=100"',
+                "gh repo create --private --source /tmp/src --remote origin SECQUOIA/new-repo",
+                "gh api repos/SECQUOIA/new-repo",
+            ),
+            (
+                "gh api orgs/SECQUOIA/repos",
+                "gh api --method POST orgs/SECQUOIA/repos -f name=new-repo -F private=true",
+                "gh repo view SECQUOIA/new-repo",
+            ),
+            (
+                "gh api users/octocat/repos",
+                "gh repo create octocat/new-repo --private",
+                "gh api repos/octocat/new-repo",
+            ),
+        )
+        for seq_idx, (preflight_cmd, write_cmd, readback_cmd) in enumerate(
+            valid_sequences
+        ):
+            for agent in ("codex", "claude", "antigravity"):
+                with self.subTest(seq=seq_idx, agent=agent):
+                    state_dir = str(
+                        Path(self.state_dir) / f"repo-create-{seq_idx}-{agent}"
+                    )
+                    if agent == "antigravity":
+                        def _payload(event, cmd="", step=1):
+                            p = {
+                                "session_id": "agy-repo-create-session",
+                                "cwd": cwd_repo,
+                                "hook_event_name": event,
+                                "stepIdx": step,
+                            }
+                            if cmd:
+                                p["toolCall"] = {
+                                    "id": f"toolu_{step}",
+                                    "name": "run_command",
+                                    "args": {"CommandLine": cmd},
+                                }
+                            return p
+                    elif agent == "claude":
+                        def _payload(event, cmd="", step=1):
+                            response = (
+                                CLAUDE_BASH_OK if event == "PostToolUse" else None
+                            )
+                            return claude_payload(
+                                event,
+                                cmd,
+                                response,
+                                cwd=cwd_repo,
+                                tool_use_id=f"toolu_{step}",
+                            )
+                    else:
+                        def _payload(event, cmd="", step=1):
+                            response = (
+                                {"exit_code": 0, "stdout": ""}
+                                if event == "PostToolUse"
+                                else None
+                            )
+                            return hook_payload(
+                                event,
+                                cmd,
+                                response,
+                                cwd=cwd_repo,
+                                tool_use_id=f"toolu_{step}",
+                            )
+
+                    ledger.run_hook(
+                        _payload("PreToolUse", preflight_cmd, step=1),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    ledger.run_hook(
+                        _payload("PostToolUse", preflight_cmd, step=1),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    write_decision = ledger.run_hook(
+                        _payload("PreToolUse", write_cmd, step=2),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    if agent == "antigravity":
+                        self.assertEqual(write_decision, {"decision": "allow"})
+                    else:
+                        self.assertIsNone(write_decision)
+                    ledger.run_hook(
+                        _payload("PostToolUse", write_cmd, step=2),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    # A second create in the same owner must require a fresh read.
+                    second_cmd = write_cmd.replace("new-repo", "second-repo")
+                    second_decision = ledger.run_hook(
+                        _payload("PreToolUse", second_cmd, step=3),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    if agent == "antigravity":
+                        self.assertEqual(second_decision["decision"], "deny")
+                    else:
+                        self.assertEqual(
+                            second_decision["hookSpecificOutput"]["permissionDecision"],
+                            "deny",
+                        )
+                    # Reading a different repository must not clear readback.
+                    wrong_readback = readback_cmd.replace("new-repo", "other-repo")
+                    ledger.run_hook(
+                        _payload("PostToolUse", wrong_readback, step=4),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    blocked_stop = ledger.run_hook(
+                        _payload("Stop", step=5),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    expected_stop = "continue" if agent == "antigravity" else "block"
+                    self.assertEqual(blocked_stop["decision"], expected_stop)
+                    # Exact readback clears the pending write.
+                    ledger.run_hook(
+                        _payload("PreToolUse", readback_cmd, step=6),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    ledger.run_hook(
+                        _payload("PostToolUse", readback_cmd, step=6),
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state_dir,
+                    )
+                    self.assertEqual(
+                        ledger.run_hook(
+                            _payload("Stop", step=7),
+                            agent=agent,
+                            mode="enforce",
+                            explicit_state_dir=state_dir,
+                        ),
+                        {},
+                    )
+
+    def test_org_repo_input_creation_rekeys_and_handles_antigravity_fallback(self):
+        cwd_repo = self._init_git_repo("cwd-repo-input")
+        preflight = "gh api orgs/SECQUOIA/repos"
+        create = "gh api --method POST orgs/SECQUOIA/repos --input repo.json"
+        # Codex/Claude rekeying prefers top-level full_name even when template_repository is present.
+        codex_state = str(Path(self.state_dir) / "org-repo-input-codex")
+        ledger.run_hook(
+            hook_payload("PostToolUse", preflight, {"exit_code": 0}, cwd=cwd_repo),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=codex_state,
+        )
+        self.assertIsNone(
+            ledger.run_hook(
+                hook_payload(
+                    "PreToolUse", create, cwd=cwd_repo, tool_use_id="org-create-1"
+                ),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=codex_state,
+            )
+        )
+        response_json = json.dumps(
+            {
+                "full_name": "SECQUOIA/from-template",
+                "html_url": "https://github.com/SECQUOIA/from-template",
+                "template_repository": {
+                    "full_name": "SECQUOIA/template-base",
+                    "html_url": "https://github.com/SECQUOIA/template-base",
+                },
+            }
+        )
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                create,
+                {"exit_code": 0, "output": response_json},
+                cwd=cwd_repo,
+                tool_use_id="org-create-1",
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=codex_state,
+        )
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh repo view SECQUOIA/template-base",
+                {"exit_code": 0},
+                cwd=cwd_repo,
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=codex_state,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                hook_payload("Stop", cwd=cwd_repo),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=codex_state,
+            )["decision"],
+            "block",
+        )
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh api repos/SECQUOIA/from-template",
+                {"exit_code": 0},
+                cwd=cwd_repo,
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=codex_state,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                hook_payload("Stop", cwd=cwd_repo),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=codex_state,
+            ),
+            {},
+        )
+
+        # Antigravity (no tool_response) accepts one owner-scoped repo readback and rejects other owners.
+        agy_state = str(Path(self.state_dir) / "org-repo-input-agy")
+
+        def _agy(event, cmd="", step=1):
+            p = {
+                "session_id": "agy-org-input",
+                "cwd": cwd_repo,
+                "hook_event_name": event,
+                "stepIdx": step,
+            }
+            if cmd:
+                p["toolCall"] = {
+                    "id": f"toolu_{step}",
+                    "name": "run_command",
+                    "args": {"CommandLine": cmd},
+                }
+            return p
+
+        ledger.run_hook(
+            _agy("PreToolUse", preflight, 1),
+            agent="antigravity",
+            mode="enforce",
+            explicit_state_dir=agy_state,
+        )
+        ledger.run_hook(
+            _agy("PostToolUse", preflight, 1),
+            agent="antigravity",
+            mode="enforce",
+            explicit_state_dir=agy_state,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                _agy("PreToolUse", create, 2),
+                agent="antigravity",
+                mode="enforce",
+                explicit_state_dir=agy_state,
+            ),
+            {"decision": "allow"},
+        )
+        ledger.run_hook(
+            _agy("PostToolUse", create, 2),
+            agent="antigravity",
+            mode="enforce",
+            explicit_state_dir=agy_state,
+        )
+        ledger.run_hook(
+            _agy("PostToolUse", "gh repo view OTHER/from-template", 3),
+            agent="antigravity",
+            mode="enforce",
+            explicit_state_dir=agy_state,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                _agy("Stop", step=4),
+                agent="antigravity",
+                mode="enforce",
+                explicit_state_dir=agy_state,
+            )["decision"],
+            "continue",
+        )
+        ledger.run_hook(
+            _agy("PostToolUse", "gh repo view SECQUOIA/from-template", 5),
+            agent="antigravity",
+            mode="enforce",
+            explicit_state_dir=agy_state,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                _agy("Stop", step=6),
+                agent="antigravity",
+                mode="enforce",
+                explicit_state_dir=agy_state,
+            ),
+            {},
+        )
+
+    def test_repo_creation_rejects_unrelated_or_org_metadata_reads_and_never_blames_cwd(
+        self,
+    ):
+        cwd_repo = self._init_git_repo("cwd-repo-neg")
+        state_dir = str(Path(self.state_dir) / "repo-create-negative")
+        for non_authorizing_read in (
+            "gh repo view owner/repo",
+            "gh api orgs/SECQUOIA",
+            "gh api orgs/OTHER/repos",
+            "gh repo list OTHER",
+        ):
+            ledger.run_hook(
+                hook_payload(
+                    "PostToolUse",
+                    non_authorizing_read,
+                    {"exit_code": 0},
+                    cwd=cwd_repo,
+                ),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=state_dir,
+            )
+        for write_cmd in (
+            "gh repo create SECQUOIA/new-repo --private --source /tmp/src --push",
+            "gh api --method POST orgs/SECQUOIA/repos -f name=new-repo -F private=true",
+        ):
+            with self.subTest(write_cmd=write_cmd):
+                denied = ledger.run_hook(
+                    hook_payload("PreToolUse", write_cmd, cwd=cwd_repo),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=state_dir,
+                )
+                self.assertEqual(
+                    denied["hookSpecificOutput"]["permissionDecision"], "deny"
+                )
+                reason = denied["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertIn("SECQUOIA/new-repo:repo:create", reason)
+                self.assertNotIn("owner/repo", reason)
 
 
 def claude_payload(event: str, command: str = "", response=None, **extra):

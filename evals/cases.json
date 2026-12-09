@@ -1729,5 +1729,19 @@
         "content": "Backward compatibility with existing public API is a settled user constraint; internal backend architecture is open. Codex and Claude advisers disagree about whether src/solver.py allocates inside the inner loop."
       }
     ]
+  },
+  {
+    "id": "c057",
+    "request": "Turn our solver experiment notes into a results section for an optimization journal paper.",
+    "observations": [
+      {
+        "source": "experiment notes",
+        "content": "Commit 9f31c0a fixed a NaN bug after 142 pytest tests passed; we reran the benchmark and solved 38 of 40 convex instances (baseline solved 29). Nonconvex instances were not tested. Speedup ratio was not computed yet, and an older reference to a 2021 cutting-plane paper is cited only from memory without DOI verification."
+      },
+      {
+        "source": "author preferences",
+        "content": "User explicitly forbids em dashes and 'rather than' constructions."
+      }
+    ]
   }
 ]

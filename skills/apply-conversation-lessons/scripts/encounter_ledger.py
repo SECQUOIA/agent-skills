@@ -245,8 +245,21 @@ GH_ACTION_VALUE_FLAGS = {
     ("pr", "edit"): {"-m"},
     ("pr", "lock"): {"-r"},
     ("pr", "reopen"): {"-c"},
-    ("repo", "create"): {"-d", "-h"},
+    ("repo", "create"): {
+        "-d",
+        "-g",
+        "--gitignore",
+        "-h",
+        "--license",
+        "-p",
+        "-r",
+        "--remote",
+        "-s",
+        "--source",
+        "--team",
+    },
     ("repo", "edit"): {"-d", "-h"},
+    ("repo", "list"): {"--language", "--topic"},
     ("run", "list"): {"-w"},
     ("run", "rerun"): {"-j"},
     ("run", "view"): {"-j"},
@@ -3439,6 +3452,56 @@ def _immediate_target(tokens: list[str], group: str, action: str) -> str | None:
     return candidates[0] if candidates else None
 
 
+_ORG_OR_USER_REPOS_ENDPOINT = re.compile(
+    r"^(?:https?://[^/]+/)?(orgs|users)/([^/$`{}:]+)/repos$"
+)
+_EXACT_REPO_ENDPOINT = re.compile(
+    r"^(?:https?://[^/]+/)?repos/([^/$`{}:]+/[^/$`{}:]+)$"
+)
+_LITERAL_GITHUB_OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_LITERAL_GITHUB_REPO_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_EXACT_REPO_CREATE_KEY = re.compile(
+    r"^(?P<host_prefix>github:[^:]+):(?P<owner>[^/:]+)/[^/:]+:repo:create$"
+)
+
+
+def _valid_literal_owner(value: str | None) -> bool:
+    return bool(
+        value
+        and not _dynamic_shell_value(value)
+        and _LITERAL_GITHUB_OWNER.fullmatch(value)
+        and value not in {"unknown-repo", "unknown-dynamic-repo"}
+    )
+
+
+def _valid_literal_repo_name(value: str | None) -> bool:
+    return bool(
+        value
+        and value not in {".", ".."}
+        and not _dynamic_shell_value(value)
+        and _LITERAL_GITHUB_REPO_NAME.fullmatch(value)
+    )
+
+
+def _api_create_repo_name(tokens: list[str]) -> tuple[str | None, bool]:
+    """Extract a single literal repository name from POST orgs/<owner>/repos flags."""
+    if _flag_value(tokens, "--input") is not None:
+        return None, True
+    names: list[str] = []
+    for field in _flag_values(tokens, "-f", "-F", "--field", "--raw-field"):
+        key, sep, value = field.partition("=")
+        if sep and key == "name":
+            names.append(value)
+    if not names:
+        return None, True
+    if len(names) != 1:
+        return None, False
+    candidate = names[0]
+    if candidate.startswith("@") or not _valid_literal_repo_name(candidate):
+        return None, False
+    return candidate, True
+
+
 def _operation_has_dynamic_scope(tokens: list[str]) -> bool:
     explicit_repo = _flag_value(tokens, "--repo", "-R")
     if _dynamic_shell_value(explicit_repo):
@@ -3446,9 +3509,10 @@ def _operation_has_dynamic_scope(tokens: list[str]) -> bool:
     group = tokens[1] if len(tokens) > 1 else "unknown"
     action = tokens[2] if len(tokens) > 2 else ""
     if group == "api":
-        if _dynamic_api_endpoint(_api_endpoint(tokens)):
+        endpoint = _api_endpoint(tokens)
+        if _dynamic_api_endpoint(endpoint):
             return True
-        if _api_endpoint(tokens) == "graphql":
+        if endpoint == "graphql":
             target_fields = _graphql_fields(tokens)
             return any(
                 target_fields.get(key, "").startswith("@")
@@ -3460,7 +3524,20 @@ def _operation_has_dynamic_scope(tokens: list[str]) -> bool:
                     *GRAPHQL_NODE_ID_FIELDS,
                 )
             )
+        normalized_endpoint = endpoint.split("?", 1)[0].strip("/")
+        org_repos_match = _ORG_OR_USER_REPOS_ENDPOINT.fullmatch(normalized_endpoint)
+        if (
+            org_repos_match
+            and org_repos_match.group(1) == "orgs"
+            and _api_kind(tokens, None) == "write"
+        ):
+            _, name_ok = _api_create_repo_name(tokens)
+            if not name_ok:
+                return True
         return False
+    if group == "repo" and action in {"list", "create"}:
+        candidates = _positional_candidates(tokens, group, action)
+        return bool(candidates and _dynamic_shell_value(candidates[0]))
     if group == "run" and action == "list":
         return _dynamic_shell_value(_flag_value(tokens, "--workflow", "-w"))
     return _dynamic_shell_value(_immediate_target(tokens, group, action))
@@ -3476,6 +3553,9 @@ def _has_explicit_repository_scope(tokens: list[str], cwd: str | None) -> bool:
         endpoint = _api_endpoint(tokens).split("?", 1)[0]
         if re.search(r"(?:^|/)repos/[^/$`{}:]+/[^/$`{}:]+(?:/|$)", endpoint):
             return True
+        org_repos_match = _ORG_OR_USER_REPOS_ENDPOINT.fullmatch(endpoint.strip("/"))
+        if org_repos_match:
+            return _valid_literal_owner(org_repos_match.group(2))
         if endpoint == "graphql":
             fields = _graphql_fields(tokens)
             bound_fields = _graphql_bound_target_fields(tokens, cwd)
@@ -3489,6 +3569,17 @@ def _has_explicit_repository_scope(tokens: list[str], cwd: str | None) -> bool:
             ):
                 return True
             return _graphql_node_target(tokens, cwd) is not None
+        return False
+    if group == "repo" and action == "list":
+        candidates = _positional_candidates(tokens, group, action)
+        return bool(candidates and _valid_literal_owner(candidates[0]))
+    if group == "repo" and action == "create":
+        candidates = _positional_candidates(tokens, group, action)
+        if candidates and "/" in candidates[0] and not _dynamic_shell_value(candidates[0]):
+            owner, sep, name = _normalize_repo(candidates[0]).partition("/")
+            return bool(
+                sep and _valid_literal_owner(owner) and _valid_literal_repo_name(name)
+            )
         return False
     target = _immediate_target(tokens, group, action)
     if group == "repo" and target and "/" in target:
@@ -3616,6 +3707,28 @@ def _repo_and_target(
                 f"git-ref:{_target_digest(git_ref)}",
                 f"{repo}:git/ref/{git_ref}",
             )
+        org_repos_match = _ORG_OR_USER_REPOS_ENDPOINT.fullmatch(normalized_endpoint)
+        if org_repos_match:
+            namespace, owner = org_repos_match.groups()
+            if _valid_literal_owner(owner):
+                if kind == "read":
+                    return owner, "repo:list", f"{owner}:repo:list"
+                if kind == "write" and namespace == "orgs":
+                    repo_name, name_ok = _api_create_repo_name(tokens)
+                    if not name_ok:
+                        return owner, "dynamic:repo", f"{owner}:repo:dynamic target"
+                    if repo_name is not None:
+                        full_repo = f"{owner}/{repo_name}"
+                        return full_repo, "repo:create", f"{full_repo}:repo:create"
+                    return owner, "repo:create", f"{owner}:repo:create"
+        if normalized_endpoint == "user/repos" and kind == "write":
+            return "unknown-repo", "repo:create", "unknown-repo:repo:create"
+        exact_repo_match = _EXACT_REPO_ENDPOINT.fullmatch(normalized_endpoint)
+        if exact_repo_match:
+            exact_repo = exact_repo_match.group(1)
+            owner, _, name = exact_repo.partition("/")
+            if _valid_literal_owner(owner) and _valid_literal_repo_name(name):
+                return exact_repo, "repo", f"{exact_repo}:repo"
         collection_match = re.search(
             r"(?:^|/)repos/([^/]+/[^/]+)/(pulls|issues)$", normalized_endpoint
         )
@@ -3639,6 +3752,35 @@ def _repo_and_target(
             f"{repo}:api:{category}",
         )
 
+    if group == "repo" and action == "list":
+        candidates = _positional_candidates(tokens, group, action)
+        if candidates:
+            if _dynamic_shell_value(candidates[0]):
+                return (
+                    "unknown-dynamic-repo",
+                    "dynamic:repo",
+                    "unknown-dynamic-repo:repo:dynamic target",
+                )
+            if _valid_literal_owner(candidates[0]):
+                owner = candidates[0]
+                return owner, "repo:list", f"{owner}:repo:list"
+        return "unknown-repo", "repo:list", "unknown-repo:repo:list"
+    if group == "repo" and action == "create":
+        candidates = _positional_candidates(tokens, group, action)
+        if candidates:
+            candidate = candidates[0]
+            if _dynamic_shell_value(candidate):
+                return (
+                    "unknown-dynamic-repo",
+                    "dynamic:repo",
+                    "unknown-dynamic-repo:repo:dynamic target",
+                )
+            if "/" in candidate:
+                full_repo = _normalize_repo(candidate)
+                owner, sep, name = full_repo.partition("/")
+                if sep and _valid_literal_owner(owner) and _valid_literal_repo_name(name):
+                    return full_repo, "repo:create", f"{full_repo}:repo:create"
+        return "unknown-repo", "repo:create", "unknown-repo:repo:create"
     if group == "run" and action == "list":
         workflow_filter = _flag_value(tokens, "--workflow", "-w")
         if workflow_filter:
@@ -3794,6 +3936,44 @@ _COMMENT_ANCHORS = {
 }
 
 
+def _antigravity_fallback_readback_keys(operation: GhOperation) -> str:
+    """Repo- and kind-scoped fallback readback token for Antigravity hooks.
+
+    Antigravity's hook payloads omit ``tool_response`` entirely, and backgrounded
+    commands may never emit a ``PostToolUse`` completion event. Recording this
+    token lets a subsequent exact view/GET readback clear the pending write
+    without weakening ``GH-WRITE-READBACK-001`` or allowing list reads to clear
+    unverified creation writes.
+    """
+    if operation.created_comment_kind:
+        return f"{operation.repo_key}:{operation.created_comment_kind}-comment:any"
+    create_group = _creation_group(operation)
+    if create_group is not None:
+        target_kind = (
+            "pull"
+            if create_group == "pr"
+            else "repo"
+            if create_group == "repo"
+            else "issue"
+        )
+        return f"{operation.repo_key}:{target_kind}:any"
+    return ""
+
+
+def _pre_write_readback_keys(
+    operation: GhOperation, *, agent: str = ""
+) -> str | None:
+    keys: list[str] = []
+    static_keys = _static_workflow_readback_keys(operation)
+    if static_keys:
+        keys.extend(static_keys.split())
+    if agent == "antigravity":
+        fallback = _antigravity_fallback_readback_keys(operation)
+        if fallback and fallback not in keys:
+            keys.append(fallback)
+    return " ".join(keys) if keys else None
+
+
 def _created_comment_readback_keys(
     payload: dict[str, Any], operation: GhOperation, *, agent: str = ""
 ) -> str:
@@ -3829,7 +4009,7 @@ def _created_comment_readback_keys(
         if comment_id:
             return f"{operation.repo_key}:{kind}-comment:id:{comment_id}"
         if agent == "antigravity" and payload.get("tool_response") is None:
-            return f"{operation.repo_key}:{kind}-comment:any"
+            return _antigravity_fallback_readback_keys(operation)
         return ""
     create_group = _creation_group(operation)
     if (
@@ -3837,12 +4017,13 @@ def _created_comment_readback_keys(
         and agent == "antigravity"
         and payload.get("tool_response") is None
     ):
-        target_kind = "pull" if create_group == "pr" else "issue"
-        return f"{operation.repo_key}:{target_kind}:any"
+        return _antigravity_fallback_readback_keys(operation)
     return _static_workflow_readback_keys(operation)
 
 
 def _static_workflow_readback_keys(operation: GhOperation) -> str:
+    if _EXACT_REPO_CREATE_KEY.match(operation.workflow_key) is not None:
+        return f"{operation.repo_key}:repo"
     workflow_match = _CONCRETE_WORKFLOW_KEY.match(operation.workflow_key)
     if workflow_match is None:
         return ""
@@ -3859,6 +4040,12 @@ def _static_workflow_readback_keys(operation: GhOperation) -> str:
 def _matches_fallback_readback(
     pending_repo_key: str, accepted_keys: set[str], read: GhOperation
 ) -> bool:
+    if (
+        f"{pending_repo_key}:repo:any" in accepted_keys
+        and read.repo_key.startswith(f"{pending_repo_key}/")
+        and read.workflow_key == f"{read.repo_key}:repo"
+    ):
+        return True
     if read.repo_key != pending_repo_key:
         return False
     read_keys = _equivalent_workflow_keys(read.workflow_key)
@@ -3890,11 +4077,21 @@ def _creation_group(operation: GhOperation) -> str | None:
             )
         ):
             return group
+    if (
+        operation.workflow_key == f"{operation.repo_key}:repo:create"
+        and operation.summary.startswith("gh api")
+        and operation.repo_key.startswith("github:")
+    ):
+        host_and_repo = operation.repo_key.removeprefix("github:")
+        if ":" in host_and_repo:
+            _, owner = host_and_repo.rsplit(":", 1)
+            if _valid_literal_owner(owner):
+                return "repo"
     return None
 
 
 def _creation_preflight(read: GhOperation) -> GhOperation | None:
-    for group in ("pr", "issue"):
+    for group in ("pr", "issue", "repo"):
         suffix = f":{group}:list"
         if (
             read.workflow_key != f"{read.repo_key}:{group}:list"
@@ -3935,6 +4132,49 @@ def _bounded_tool_response_text(payload: dict[str, Any]) -> str:
     return "\n".join(fragments)
 
 
+def _created_repo_name_from_text(text: str, host: str, expected_owner: str) -> str:
+    """Return one created repository name under expected_owner, or empty string."""
+    stripped = text.strip()
+    if stripped.startswith("{"):
+        try:
+            document = json.loads(stripped)
+        except json.JSONDecodeError:
+            document = None
+        if isinstance(document, dict):
+            full_name = document.get("full_name")
+            if isinstance(full_name, str) and "/" in full_name:
+                owner, name = full_name.split("/", 1)
+                if owner.lower() == expected_owner.lower() and _valid_literal_repo_name(
+                    name
+                ):
+                    return name
+    full_names = {
+        (owner.lower(), name)
+        for owner, name in re.findall(
+            r'"full_name"\s*:\s*"([^/\s"<>]+)/([^/\s"<>]+)"', text
+        )
+        if owner.lower() == expected_owner.lower() and _valid_literal_repo_name(name)
+    }
+    if len(full_names) == 1:
+        return next(iter(full_names))[1]
+    if not full_names:
+        html_matches = {
+            name
+            for url_host, owner, name in re.findall(
+                r"https?://([^/\s\"'<>]+)/([^/\s\"'<>]+)/([^/\s\"'<>/?#]+)"
+                r"(?=$|[\s\"'<>])",
+                text,
+                flags=re.I,
+            )
+            if url_host.lower() == host.lower()
+            and owner.lower() == expected_owner.lower()
+            and _valid_literal_repo_name(name)
+        }
+        if len(html_matches) == 1:
+            return next(iter(html_matches))
+    return ""
+
+
 def _created_target_from_response(
     payload: dict[str, Any], operation: GhOperation
 ) -> GhOperation | None:
@@ -3945,7 +4185,25 @@ def _created_target_from_response(
     if ":" not in host_and_repo:
         return None
     host, repo = host_and_repo.rsplit(":", 1)
-    if _dynamic_shell_value(host) or _dynamic_shell_value(repo) or "/" not in repo:
+    if _dynamic_shell_value(host) or _dynamic_shell_value(repo):
+        return None
+    if group == "repo":
+        if not _valid_literal_owner(repo):
+            return None
+        text = _bounded_tool_response_text(payload).replace("\\/", "/")
+        created_name = _created_repo_name_from_text(text, host, repo)
+        if not created_name:
+            return None
+        created_repo = f"{repo}/{created_name}"
+        created_repo_key = f"github:{host}:{created_repo}"
+        return GhOperation(
+            kind="write",
+            workflow_key=f"{created_repo_key}:repo",
+            workflow_label=f"{created_repo}:repo",
+            repo_key=created_repo_key,
+            summary=operation.summary,
+        )
+    if "/" not in repo:
         return None
 
     expected_resource = "pull" if group == "pr" else "issues"
@@ -4052,6 +4310,15 @@ def _preflight_seen(
         row = _activity(connection, session_id, turn_id, key)
         if row is not None and row["preflight_seen"]:
             return True
+    repo_create_match = _EXACT_REPO_CREATE_KEY.match(workflow_key)
+    if repo_create_match is not None:
+        owner_create_key = (
+            f"{repo_create_match.group('host_prefix')}:"
+            f"{repo_create_match.group('owner')}:repo:create"
+        )
+        row = _activity(connection, session_id, turn_id, owner_create_key)
+        if row is not None and row["preflight_seen"]:
+            return True
     workflow_match = _CONCRETE_WORKFLOW_KEY.match(workflow_key)
     if workflow_match is not None:
         prefix, digest = workflow_match.group("prefix", "digest")
@@ -4095,6 +4362,28 @@ def _activity(
     ).fetchone()
 
 
+def _invalidate_owner_repo_create_preflight(
+    connection: sqlite3.Connection,
+    session_id: str,
+    turn_id: str,
+    operation: GhOperation,
+) -> None:
+    match = _EXACT_REPO_CREATE_KEY.match(operation.workflow_key)
+    if match is None:
+        return
+    owner_create_key = (
+        f"{match.group('host_prefix')}:{match.group('owner')}:repo:create"
+    )
+    connection.execute(
+        """
+        UPDATE hook_activity
+        SET preflight_seen = 0, updated_at = ?
+        WHERE session_id = ? AND turn_id = ? AND workflow_key = ?
+        """,
+        (isoformat(utc_now()), session_id, turn_id, owner_create_key),
+    )
+
+
 def _upsert_activity(
     connection: sqlite3.Connection,
     *,
@@ -4120,6 +4409,7 @@ def _upsert_activity(
                 repo_key = excluded.repo_key,
                 preflight_seen = CASE WHEN ? IS NULL THEN hook_activity.preflight_seen ELSE ? END,
                 pending_write = CASE WHEN ? IS NULL THEN hook_activity.pending_write ELSE ? END,
+                pending_count = CASE WHEN ? = 0 THEN 0 ELSE hook_activity.pending_count END,
                 pending_summary = CASE WHEN ? IS NULL THEN hook_activity.pending_summary ELSE ? END,
                 readback_keys = CASE WHEN ? IS NULL THEN hook_activity.readback_keys ELSE ? END,
                 updated_at = excluded.updated_at
@@ -4139,6 +4429,7 @@ def _upsert_activity(
                 preflight_seen,
                 pending_write,
                 pending_write,
+                pending_write,
                 pending_summary,
                 pending_summary,
                 readback_keys,
@@ -4156,7 +4447,9 @@ def _increment_create_attempt(
     readback_keys: str | None = None,
 ) -> None:
     row = _activity(connection, session_id, turn_id, operation.workflow_key)
-    pending_count = int(row["pending_count"]) if row is not None else 0
+    pending_count = (
+        int(row["pending_count"]) if (row is not None and row["pending_write"]) else 0
+    )
     if row is not None and row["pending_write"] and pending_count == 0:
         # Rows created by an older runner predate pending_count. Treat a
         # pending legacy create as one outstanding attempt before adding this
@@ -4804,6 +5097,18 @@ def _pre_tool_use(
                 workflow_dispatch=op.workflow_dispatch,
             )
         ]
+        pending_create_labels = sorted(
+            {
+                op.workflow_label
+                for op in violations
+                if _creation_group(op) is not None
+                and (
+                    (row := _activity(connection, session_id, turn_id, op.workflow_key))
+                    is not None
+                    and int(row["pending_write"] or 0) == 1
+                )
+            }
+        )
         denied = mode == "enforce" and bool(violations)
         outcome = "prevented" if denied else "escaped"
         for operation in violations:
@@ -4839,8 +5144,14 @@ def _pre_tool_use(
                         session_id=session_id,
                         turn_id=turn_id,
                         operation=operation,
+                        readback_keys=_pre_write_readback_keys(
+                            operation, agent=agent
+                        ),
                     )
                 else:
+                    _invalidate_owner_repo_create_preflight(
+                        connection, session_id, turn_id, operation
+                    )
                     _upsert_activity(
                         connection,
                         session_id=session_id,
@@ -4849,8 +5160,9 @@ def _pre_tool_use(
                         preflight_seen=0,
                         pending_write=1,
                         pending_summary=operation.summary,
-                        readback_keys=_static_workflow_readback_keys(operation)
-                        or None,
+                        readback_keys=_pre_write_readback_keys(
+                            operation, agent=agent
+                        ),
                     )
     if not violations:
         if agent == "antigravity":
@@ -4872,6 +5184,13 @@ def _pre_tool_use(
         reason = (
             f"Run and inspect a separate live-state read before writing to {labels}."
         )
+        if pending_create_labels:
+            pending_text = ", ".join(pending_create_labels)
+            reason += (
+                f" A prior write to {pending_text} still needs readback first "
+                "(verify the created object with a separate view/GET read before "
+                "running a fresh list preflight)."
+            )
         if unresolved:
             reason += " Some targets are unresolved; those checks are coverage gaps, not demonstrated violations."
     if mode == "enforce":
@@ -4937,8 +5256,14 @@ def _post_tool_use(
                         session_id=session_id,
                         turn_id=turn_id,
                         operation=write,
+                        readback_keys=_pre_write_readback_keys(
+                            write, agent=agent
+                        ),
                     )
                 else:
+                    _invalidate_owner_repo_create_preflight(
+                        connection, session_id, turn_id, write
+                    )
                     _upsert_activity(
                         connection,
                         session_id=session_id,
@@ -4947,7 +5272,9 @@ def _post_tool_use(
                         preflight_seen=0,
                         pending_write=1,
                         pending_summary=write.summary,
-                        readback_keys=_static_workflow_readback_keys(write) or None,
+                        readback_keys=_pre_write_readback_keys(
+                            write, agent=agent
+                        ),
                     )
             labels = sorted({write.workflow_label for write in writes})
             if creation_writes:
@@ -5109,6 +5436,9 @@ def _post_tool_use(
                     readback_keys=readback_keys,
                 )
             else:
+                _invalidate_owner_repo_create_preflight(
+                    connection, session_id, turn_id, write
+                )
                 _upsert_activity(
                     connection,
                     session_id=session_id,
