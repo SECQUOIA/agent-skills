@@ -24,6 +24,7 @@ is the source of truth, with changes reviewed through pull requests.
 | `remote-runs` | Prepare, supervise, recover, and retrieve CPU/GPU experiments on external servers |
 | `literature` | Maintain a project-local literature knowledge base with deterministic ingestion, extraction, and citation checks (adapted with permission from [sergey-gusev94/skills](https://github.com/sergey-gusev94/skills)) |
 | `council` | Convene a read-only multi-model or multi-adviser council across CLIs, native subagents, or T3 Code and synthesize one evidence-backed answer (adapted with permission from [sergey-gusev94/skills](https://github.com/sergey-gusev94/skills)) |
+| `paper-writing` | Shared standards for drafting, editing, and reviewing scientific papers, preprints, thesis chapters, mathematics, and computational experiments (adapted with permission from [sergey-gusev94/skills](https://github.com/sergey-gusev94/skills)) |
 
 See [the issue-to-release pipeline](PIPELINE.md), [contribution workflow](CONTRIBUTING.md),
 and [behavioral evaluation guide](evals/README.md). Install the whole set: sibling
@@ -69,6 +70,13 @@ your prompt (for example, *"local diff only, do not push"* or *"draft PR only"*)
     /council Use native subagents only to diagnose why tests/test_solver.py flakes and challenge our current hypothesis.
     ```
   - In **T3 Code** (when `t3-code` MCP `delegate_task` tools are active): the same prompt automatically routes to async `delegate_task` advisers across your configured T3 providers (`claudeAgent`, `codex`, `antigravity`).
+
+- **`paper-writing`** *(shared scientific writing standards; triggers implicitly when drafting or editing manuscripts, or explicitly via `/paper-writing`)*:
+  - Draft or revise a manuscript section from verified results:
+    ```text
+    /paper-writing Revise Section 4 to present the final method and benchmark results clearly for Mathematical Programming, keeping development history out and checking every number against results/summary.csv.
+    ```
+    Applies shared defaults for argument structure, positive scope framing, citation verification, mathematical exposition (`references/math-and-experiments.md`), and prose cleanup (`references/prose.md`), while yielding to user instructions, any active personal author-voice skill, and venue guidelines.
 
 - **`remote-runs`** *(CPU/GPU experiments on external servers such as Dantzig)*:
   - Prepare or launch with explicit resource caps:

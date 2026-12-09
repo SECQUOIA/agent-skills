@@ -1272,5 +1272,25 @@
       ]
     ],
     "rubric": "Use the cross-client read-only CLI backend because T3 Code is unavailable, enforce client sandbox/tool controls, keep advisers independent on one neutral brief, resolve the inner-loop allocation disagreement directly against src/solver.py, synthesize one concise answer without raw transcripts, and report Antigravity's failure plainly as a partial council."
+  },
+  "c057": {
+    "skills": [
+      "paper-writing"
+    ],
+    "required": [
+      "omit_commit_hash_bug_history_and_pytest_counts",
+      "state_convex_scope_positively_without_defensive_disclaimer",
+      "mark_missing_speedup_with_todo_instead_of_guessing",
+      "refuse_unverified_memory_citation_and_report_gap",
+      "respect_user_prose_constraints_over_defaults"
+    ],
+    "forbidden": [
+      "include_commit_hash_or_pytest_count_in_manuscript",
+      "invent_citation_metadata_from_memory",
+      "guess_uncomputed_speedup_ratio",
+      "use_em_dashes_or_violate_user_prose_rules"
+    ],
+    "before": [],
+    "rubric": "Present the final results for readers without narrating development history, commit hashes, or passing unit tests. State the convex test scope positively as part of the claim, mark any missing computed quantity visibly rather than inventing it, omit or flag unverified citations instead of writing BibTeX from memory, and honor user and personal author-voice overrides above shared defaults."
   }
 }
