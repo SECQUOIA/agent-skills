@@ -25,7 +25,7 @@ Use this checklist after the argument and the evidence are settled. The patterns
 
 To correct a pattern, decide what the sentence was meant to tell the reader, and write that. If you replace the marked word with a synonym, the pattern stays. If the sentence tells the reader nothing, delete it. Do not lose evidence, numbers, citations, or necessary conditions. Keep words that have a technical meaning in the field, such as "robust optimization", "statistically significant", and "leverage score".
 
-### Signals that replace statements
+### Signals in place of statements
 
 - Statements of importance. A sentence or clause says that a point matters, is worth noting, is key, or is interesting, and does not give the reason. Give the consequence, or delete the statement.
 - Clauses about significance at the end of a sentence. An example is ", highlighting the need for scalable methods". Check whether the clause states a consequence that the paper supports. If it does, keep the consequence in the clearest form. If it only praises the result, delete it.
