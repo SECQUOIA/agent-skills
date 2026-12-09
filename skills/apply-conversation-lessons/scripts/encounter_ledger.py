@@ -3459,6 +3459,7 @@ _EXACT_REPO_ENDPOINT = re.compile(
     r"^(?:https?://[^/]+/)?repos/([^/$`{}:]+/[^/$`{}:]+)$"
 )
 _LITERAL_GITHUB_OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_LITERAL_GITHUB_USERNAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})$")
 _LITERAL_GITHUB_REPO_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 _EXACT_REPO_CREATE_KEY = re.compile(
     r"^(?P<host_prefix>github:[^:]+):(?P<owner>[^/:]+)/[^/:]+:repo:create$"
@@ -3474,6 +3475,14 @@ def _valid_literal_owner(value: str | None) -> bool:
     )
 
 
+def _valid_literal_username(value: str | None) -> bool:
+    return bool(
+        value
+        and not _dynamic_shell_value(value)
+        and _LITERAL_GITHUB_USERNAME.fullmatch(value)
+    )
+
+
 def _valid_literal_repo_name(value: str | None) -> bool:
     return bool(
         value
@@ -3481,6 +3490,13 @@ def _valid_literal_repo_name(value: str | None) -> bool:
         and not _dynamic_shell_value(value)
         and _LITERAL_GITHUB_REPO_NAME.fullmatch(value)
     )
+
+
+def _valid_literal_repo(repo_value: str | None) -> bool:
+    if not repo_value or "/" not in repo_value:
+        return False
+    owner, _, name = repo_value.partition("/")
+    return _valid_literal_owner(owner) and _valid_literal_repo_name(name)
 
 
 def _api_create_repo_name(tokens: list[str]) -> tuple[str | None, bool]:
@@ -3740,6 +3756,50 @@ def _repo_and_target(
                 repo,
                 f"{collection_group}:{collection_action}",
                 f"{repo}:{collection_group}:{collection_action}",
+            )
+        if kind == "read":
+            collaborators_list_match = re.search(
+                r"(?:^|/)repos/([^/$`{}:]+/[^/$`{}:]+)/collaborators$",
+                normalized_endpoint,
+            )
+            if collaborators_list_match and _valid_literal_repo(
+                collaborators_list_match.group(1)
+            ):
+                repo = collaborators_list_match.group(1)
+                return repo, "collaborators:list", f"{repo}:collaborators:list"
+            invitations_list_match = re.search(
+                r"(?:^|/)repos/([^/$`{}:]+/[^/$`{}:]+)/invitations$",
+                normalized_endpoint,
+            )
+            if invitations_list_match and _valid_literal_repo(
+                invitations_list_match.group(1)
+            ):
+                repo = invitations_list_match.group(1)
+                return repo, "invitations:list", f"{repo}:invitations:list"
+        collaborator_pattern = (
+            r"(?:^|/)repos/([^/$`{}:]+/[^/$`{}:]+)/collaborators/([^/$`{}:]+)(?:/permission)?$"
+            if kind == "read"
+            else r"(?:^|/)repos/([^/$`{}:]+/[^/$`{}:]+)/collaborators/([^/$`{}:]+)$"
+        )
+        collaborator_match = re.search(collaborator_pattern, normalized_endpoint)
+        if collaborator_match:
+            collab_repo, username = collaborator_match.groups()
+            if _valid_literal_repo(collab_repo) and _valid_literal_username(username):
+                return (
+                    collab_repo,
+                    f"collaborator:{_target_digest(username.lower())}",
+                    f"{collab_repo}:collaborator:{username}",
+                )
+        invitation_match = re.search(
+            r"(?:^|/)repos/([^/$`{}:]+/[^/$`{}:]+)/invitations/(\d+)$",
+            normalized_endpoint,
+        )
+        if invitation_match and _valid_literal_repo(invitation_match.group(1)):
+            invite_repo, invitation_id = invitation_match.groups()
+            return (
+                invite_repo,
+                f"invitation:id:{invitation_id}",
+                f"{invite_repo}:invitation:{invitation_id}",
             )
         repo_match = re.search(r"repos/([^/]+/[^/]+)", normalized_endpoint)
         if repo_match:
@@ -4024,6 +4084,14 @@ def _created_comment_readback_keys(
 def _static_workflow_readback_keys(operation: GhOperation) -> str:
     if _EXACT_REPO_CREATE_KEY.match(operation.workflow_key) is not None:
         return f"{operation.repo_key}:repo"
+    collaborator_match = _CONCRETE_COLLABORATOR_KEY.match(operation.workflow_key)
+    if collaborator_match is not None:
+        prefix = collaborator_match.group("prefix")
+        return f"{prefix}:collaborators:list {prefix}:invitations:list"
+    invitation_match = _CONCRETE_INVITATION_KEY.match(operation.workflow_key)
+    if invitation_match is not None:
+        prefix = invitation_match.group("prefix")
+        return f"{prefix}:invitations:list"
     workflow_match = _CONCRETE_WORKFLOW_KEY.match(operation.workflow_key)
     if workflow_match is None:
         return ""
@@ -4272,6 +4340,12 @@ _CONCRETE_RUN_KEY = re.compile(r"^(?P<prefix>github:[^:]+:[^:]+):run:[0-9a-f]{20
 _CONCRETE_WORKFLOW_KEY = re.compile(
     r"^(?P<prefix>github:[^:]+:[^:]+):workflow:(?P<digest>[0-9a-f]{20})$"
 )
+_CONCRETE_COLLABORATOR_KEY = re.compile(
+    r"^(?P<prefix>github:[^:]+:[^:]+):collaborator:[0-9a-f]{20}$"
+)
+_CONCRETE_INVITATION_KEY = re.compile(
+    r"^(?P<prefix>github:[^:]+:[^:]+):invitation:id:\d+$"
+)
 
 
 def _equivalent_workflow_keys(workflow_key: str) -> tuple[str, ...]:
@@ -4317,6 +4391,18 @@ def _preflight_seen(
             f"{repo_create_match.group('owner')}:repo:create"
         )
         row = _activity(connection, session_id, turn_id, owner_create_key)
+        if row is not None and row["preflight_seen"]:
+            return True
+    collaborator_match = _CONCRETE_COLLABORATOR_KEY.match(workflow_key)
+    if collaborator_match is not None:
+        list_key = f"{collaborator_match.group('prefix')}:collaborators:list"
+        row = _activity(connection, session_id, turn_id, list_key)
+        if row is not None and row["preflight_seen"]:
+            return True
+    invitation_match = _CONCRETE_INVITATION_KEY.match(workflow_key)
+    if invitation_match is not None:
+        list_key = f"{invitation_match.group('prefix')}:invitations:list"
+        row = _activity(connection, session_id, turn_id, list_key)
         if row is not None and row["preflight_seen"]:
             return True
     workflow_match = _CONCRETE_WORKFLOW_KEY.match(workflow_key)
@@ -4368,20 +4454,30 @@ def _invalidate_owner_repo_create_preflight(
     turn_id: str,
     operation: GhOperation,
 ) -> None:
+    keys_to_clear: list[str] = []
     match = _EXACT_REPO_CREATE_KEY.match(operation.workflow_key)
-    if match is None:
+    if match is not None:
+        keys_to_clear.append(
+            f"{match.group('host_prefix')}:{match.group('owner')}:repo:create"
+        )
+    collaborator_match = _CONCRETE_COLLABORATOR_KEY.match(operation.workflow_key)
+    if collaborator_match is not None:
+        keys_to_clear.append(f"{collaborator_match.group('prefix')}:collaborators:list")
+    invitation_match = _CONCRETE_INVITATION_KEY.match(operation.workflow_key)
+    if invitation_match is not None:
+        keys_to_clear.append(f"{invitation_match.group('prefix')}:invitations:list")
+    if not keys_to_clear:
         return
-    owner_create_key = (
-        f"{match.group('host_prefix')}:{match.group('owner')}:repo:create"
-    )
-    connection.execute(
-        """
-        UPDATE hook_activity
-        SET preflight_seen = 0, updated_at = ?
-        WHERE session_id = ? AND turn_id = ? AND workflow_key = ?
-        """,
-        (isoformat(utc_now()), session_id, turn_id, owner_create_key),
-    )
+    now = isoformat(utc_now())
+    for key in keys_to_clear:
+        connection.execute(
+            """
+            UPDATE hook_activity
+            SET preflight_seen = 0, updated_at = ?
+            WHERE session_id = ? AND turn_id = ? AND workflow_key = ?
+            """,
+            (now, session_id, turn_id, key),
+        )
 
 
 def _upsert_activity(

@@ -75,7 +75,14 @@ preflight and readback. For repository creation (`gh repo create <owner>/<name>`
 or REST `POST orgs/<owner>/repos`), inspect `gh repo list <owner>` or
 `GET orgs/<owner>/repos` (or `users/<owner>/repos`) first, and verify the
 created repository with `gh repo view <owner>/<name>` or
-`GET repos/<owner>/<name>`. A batched GraphQL read can verify live state while
+`GET repos/<owner>/<name>`. For collaborator or repository-invitation mutations
+(`PUT`/`DELETE repos/<owner>/<repo>/collaborators/<user>`,
+`PATCH`/`DELETE repos/<owner>/<repo>/invitations/<id>`), inspect
+`GET repos/<owner>/<repo>/collaborators`,
+`GET repos/<owner>/<repo>/collaborators/<user>/permission`, or
+`GET repos/<owner>/<repo>/invitations` beforehand as applicable, and verify the
+resulting active permission or pending invitation via those same endpoints
+afterward. A batched GraphQL read can verify live state while
 the hook records an opaque target. If that triggers an unverified-write alert,
 reread the exact object before handoff or retry.
 
