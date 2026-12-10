@@ -71,7 +71,15 @@ For hook-tracked writes, use a numbered per-target read such as `gh pr view`,
 `gh issue view`, or the exact-object REST endpoint (including `git/ref/<ref>` or
 `git/matching-refs/<ref>` for REST `git/refs/<ref>` changes). Pair single-node
 GraphQL mutations such as `resolveReviewThread` one per call with `node(id: ...)`
-preflight and readback. For repository creation (`gh repo create <owner>/<name>`
+preflight and readback. For PR or issue creation (`gh pr create`,
+`gh issue create`, or REST `POST repos/<owner>/<repo>/pulls` / `issues`),
+inspect `gh pr list` / `gh issue list` (or `GET repos/<owner>/<repo>/pulls` /
+`issues`) first, and verify the created object with `gh pr view <num>` /
+`gh issue view <num>` (or `GET repos/<owner>/<repo>/pulls/<num>` /
+`issues/<num>`) afterward; serialize multiple creations in the same
+repository—complete the exact view/GET readback (a list read does not clear
+pending creation readback) before running a fresh list preflight for the next
+creation. For repository creation (`gh repo create <owner>/<name>`
 or REST `POST orgs/<owner>/repos`), inspect `gh repo list <owner>` or
 `GET orgs/<owner>/repos` (or `users/<owner>/repos`) first, and verify the
 created repository with `gh repo view <owner>/<name>` or
