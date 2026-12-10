@@ -101,10 +101,12 @@ proven-unapplied targets, in smaller batches if needed.
   criteria into implementation PRs with their satisfied/deferred status. Keep
   published text focused on the problem, change, and useful evidence.
 - Only use intended issue-closing keywords. GitHub can honor them in commit
-  messages and incidental body prose as well as the closing section. When issue
-  closure matters, inspect messages and `closingIssuesReferences`; a correcting
-  comment does not clear a body/commit closing reference. A body change requires
-  its own authorization; do not rewrite pushed commits to remove a keyword.
+  messages and incidental body prose as well as the closing section, and
+  `closingIssuesReferences` can omit commit-only keywords (for example, on
+  migrated or cherry-picked commits). When issue closure matters, inspect PR
+  commit messages as well as `closingIssuesReferences`; a correcting comment
+  does not clear a body/commit closing reference. A body change requires its
+  own authorization; do not rewrite pushed commits to remove a keyword.
 - Match an issue's closure reason to the authorized disposition. Bounded
   non-reproduction alone neither proves a fix nor authorizes closure. If the user
   elects to close as not currently actionable, use `not_planned`, record the tested
