@@ -45,6 +45,13 @@ skills. Invoke any skill explicitly with `/<skill>` in **Antigravity** or
 substitute `$<skill>` in Codex). Narrow any workflow's write scope explicitly in
 your prompt (for example, *"local diff only, do not push"* or *"draft PR only"*).
 
+In T3 Code, type `$` to pick a skill from the active provider. Use `/model`
+to choose the main model. The [composer shortcuts](https://t3.codes/docs/keybindings)
+are Ctrl+Shift+M for model and Ctrl+Shift+E for effort (Cmd on macOS).
+Use an [@model mention](https://t3.codes/docs/composer) to name an adviser
+without changing the main model. For example, `$council Ask @opus to challenge
+the assumptions in this plan.`
+
 ### Research and multi-model advice
 
 - **`literature`** *(project-local literature knowledge base — requires `uv`, optional `pdftotext`)*:
@@ -146,6 +153,15 @@ root in this order:
 Codex configuration and hooks stay in `CODEX_HOME` (default `~/.codex`), independently
 of skill discovery. `--codex-home` overrides that setting. `--user-home /path` supplies
 an isolated user root, including default config locations, without changing `HOME`.
+
+To check an installation without changing it, run
+`python3 -B scripts/manage_installation.py status` in this clone. Pass the same
+discovery options used at installation. Add `--json` for per-skill results.
+Exit 0 means the selected roots match the source, 1 signals drift, and 2 signals
+an inspection error. Hook configuration is reported separately because it is
+optional. Configuration alone cannot establish whether a client loaded a skill
+or ran a hook. After changes, use **Restart agent session** in the T3 Code
+[command palette](https://t3.codes/docs/composer).
 
 ```bash
 ./install.sh --copy                         # copy instead of symlinking

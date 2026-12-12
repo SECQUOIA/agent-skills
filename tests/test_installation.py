@@ -5,6 +5,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -80,6 +81,60 @@ class InstallationTests(unittest.TestCase):
         source = source or self.source
         root.mkdir(parents=True, exist_ok=True)
         (root / source.name).symlink_to(source, target_is_directory=True)
+
+    def status(self, *arguments, expected=0):
+        result = subprocess.run(
+            [sys.executable, "-B", self.repo / "scripts/manage_installation.py",
+             "status", "--json", "--user-home", self.home, *arguments],
+            cwd=self.base, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def test_status_never_installs_and_rejects_duplicate_roots(self):
+        absent = self.status(expected=1)
+        self.assertFalse(absent["current"])
+        self.assertEqual(absent["hook_parity"], "absent")
+        self.assertFalse(self.home.exists())
+        self.link(self.legacy)
+        self.assertEqual(self.status(expected=1)["clients"]["Codex"]["root"], str(self.legacy))
+        self.link(self.modern)
+        self.assertIn("another Codex discovery root", self.status(expected=2)["error"])
+        for root in (self.legacy, self.modern):
+            self.assertTrue((root / self.source.name).is_symlink())
+
+    def test_status_uses_owned_modes_and_keeps_optional_hooks_separate(self):
+        self.antigravity.mkdir(parents=True)
+        self.run_script("install", "--codex-hooks=audit", "--claude-hooks=enforce")
+        partial = self.status()
+        self.assertEqual(partial["hook_parity"], "inspect")
+        self.assertEqual(partial["clients"]["Antigravity"]["hooks"]["status"], "absent")
+        self.run_script("install", "--antigravity-hooks=audit")
+        before = {path: path.read_bytes() for path in self.home.rglob("*.json")}
+        result = self.status()
+        self.assertTrue(result["current"])
+        self.assertEqual(result["hook_parity"], "mixed")
+        self.assertEqual(result["clients"]["Claude"]["hooks"]["owned_modes"], ["enforce"])
+        self.assertEqual(result["clients"]["Codex"]["skills"][self.source.name], "linked")
+        self.assertEqual(before, {path: path.read_bytes() for path in self.home.rglob("*.json")})
+
+    def test_status_distinguishes_copy_drift_foreign_and_retired_without_repair(self):
+        custom = self.base / "custom root"
+        flags = ("--codex-skills-dir", custom)
+        self.run_script("install", "--copy", *flags)
+        self.assertEqual(self.status(*flags)["clients"]["Codex"]["skills"][self.source.name], "copied")
+        changed = custom / self.source.name / "SKILL.md"
+        changed.write_text("local work")
+        marker = self.claude / self.source.name / ".secquoia-install.json"
+        marker.write_text("{}")
+        shutil.rmtree(self.ledger_source)
+        report = self.status(*flags, expected=1)
+        self.assertEqual(report["clients"]["Codex"]["skills"][self.source.name], "changed_copy")
+        self.assertEqual(report["clients"]["Claude"]["skills"][self.source.name], "foreign")
+        self.assertEqual(report["clients"]["Claude"]["retired"], [self.ledger_source.name])
+        self.assertEqual(changed.read_text(), "local work")
+        self.assertEqual(marker.read_text(), "{}")
+        self.assertTrue((self.claude / self.ledger_source.name).exists())
 
     def hooks(self, path):
         document = json.loads(path.read_text())

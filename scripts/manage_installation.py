@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install SECQUOIA skills without duplicate discovery or replacing foreign entries.
+"""Inspect, install or remove SECQUOIA skills without replacing foreign entries.
 
 Fresh default installs use ~/.agents/skills. Existing legacy installs and explicit
 custom CODEX_HOME roots keep their location. Hooks always live in CODEX_HOME.
@@ -664,14 +664,13 @@ def _format_repair_target(name: str, path: Path, state: HookConfigState) -> str:
     return f"{name} ({path}: mode={state.mode})"
 
 
-def report_hook_parity(
+def inspect_client_hooks(
     codex_home: Path,
     claude_home: Path,
     antigravity_home: Path | None,
     *,
-    base_install_args: Sequence[str] = (),
     allowed_scripts_by_client: dict[str, set[Path] | None] | None = None,
-) -> None:
+) -> list[tuple[str, str, Path, HookConfigState]]:
     allowed_map = allowed_scripts_by_client or {}
     targets: list[tuple[str, str, Path, bool]] = [
         ("Codex", "--codex-hooks", codex_home / "hooks.json", False),
@@ -681,7 +680,7 @@ def report_hook_parity(
         targets.append(
             ("Antigravity", "--antigravity-hooks", antigravity_home / "hooks.json", True)
         )
-    inspected = [
+    return [
         (
             name,
             hook_flag,
@@ -694,6 +693,20 @@ def report_hook_parity(
         )
         for name, hook_flag, path, is_agy in targets
     ]
+
+
+def report_hook_parity(
+    codex_home: Path,
+    claude_home: Path,
+    antigravity_home: Path | None,
+    *,
+    base_install_args: Sequence[str] = (),
+    allowed_scripts_by_client: dict[str, set[Path] | None] | None = None,
+) -> None:
+    inspected = inspect_client_hooks(
+        codex_home, claude_home, antigravity_home,
+        allowed_scripts_by_client=allowed_scripts_by_client,
+    )
     invalid = [
         (name, hook_flag, path, state)
         for name, hook_flag, path, state in inspected
@@ -896,9 +909,77 @@ def uninstall(
             print(f"Removed {destination}")
 
 
+def installation_status(
+    repo: Path, sources: list[Path], source_roots: list[Path],
+    roots: dict[str, Path], codex_home: Path, claude_home: Path,
+    antigravity_home: Path | None, *, as_json: bool,
+) -> int:
+    """Inspect the installer's own destinations without invoking any install step."""
+    if not sources:
+        raise ValueError("No source skills found")
+    inspected = inspect_client_hooks(
+        codex_home, claude_home, antigravity_home,
+        allowed_scripts_by_client={
+            name: owned_hook_scripts(repo, [root]) for name, root in roots.items()
+        },
+    )
+    clients = {}
+    current = True
+    modes = set()
+    for name, _, _, hooks in inspected:
+        root = roots[name]
+        entries = {}
+        for source in sources:
+            target = root / source.name
+            if not present(target):
+                state = "missing"
+            elif not owned(target, source):
+                state = "foreign"
+            elif target.is_symlink():
+                state = "linked"
+            elif fingerprint(target) != fingerprint(source):
+                state = "changed_copy"
+            else:
+                state = "copied"
+            entries[source.name] = state
+        retired = [path.name for path in retired_entries(root, source_roots)]
+        matched = sum(state in {"linked", "copied"} for state in entries.values())
+        current = current and matched == len(sources) and not retired
+        modes.update(hooks.owned_modes)
+        clients[name] = {
+            "root": str(root), "matched": matched, "skills": entries,
+            "retired": retired, "hooks": hooks._asdict(),
+        }
+
+    states = [state for _, _, _, state in inspected]
+    if all(state.status == "absent" for state in states):
+        parity = "absent"
+    elif not all(_is_healthy_owned(state) for state in states):
+        parity = "inspect"
+    else:
+        parity = "mixed" if len(modes) > 1 else "uniform"
+    if as_json:
+        print(json.dumps({"current": current, "skill_count": len(sources),
+                          "clients": clients, "hook_parity": parity}, indent=2))
+    else:
+        for name, client in clients.items():
+            hooks = client["hooks"]
+            print(f"{name}  {client['matched']}/{len(sources)} current  {client['root']}")
+            for state in sorted(set(client["skills"].values())):
+                names = [key for key, value in client["skills"].items() if state == value]
+                details = str(len(names)) if state in {"linked", "copied"} else ", ".join(names)
+                print(f"  {state}  {details}")
+            if client["retired"]:
+                print(f"  retired  {', '.join(client['retired'])}")
+            print("  hooks  " + " ".join(filter(None, (hooks["status"], hooks["mode"], hooks["detail"]))))
+        print(f"Hook parity  {parity}")
+    return 0 if current else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install", "uninstall"))
+    parser.add_argument("action", choices=("install", "uninstall", "status"))
+    parser.add_argument("--json", action="store_true", help="machine-readable status")
     parser.add_argument("--copy", action="store_true", help="copy instead of linking")
     parser.add_argument(
         "--user-home", type=Path, help="user root; default is the current user's home"
@@ -944,6 +1025,13 @@ def main(argv: list[str] | None = None) -> int:
         help="configure polite-pool scholarly API contact email in ~/.config/lit/contact-email",
     )
     args = parser.parse_args(argv)
+    if args.json and args.action != "status":
+        parser.error("--json is only available with status")
+    if args.action == "status" and (
+        args.copy or args.lit_email is not None or args.hooks or args.codex_hooks
+        or args.claude_hooks or args.antigravity_hooks
+    ):
+        parser.error("status accepts only discovery options and --json")
     repo = Path(__file__).resolve().parents[1]
     user_home = (args.user_home or Path.home()).expanduser().resolve()
     # --user-home provides complete test/user isolation without changing HOME.
@@ -968,7 +1056,7 @@ def main(argv: list[str] | None = None) -> int:
         source_roots.append(repo / "skills-local")
     sources = [s for root in source_roots for s in skills(root)]
     try:
-        if args.action == "install":
+        if args.action in {"install", "status"}:
             if args.lit_email is not None:
                 validate_lit_email(args.lit_email)
             selected, _ = codex_root(
@@ -979,11 +1067,17 @@ def main(argv: list[str] | None = None) -> int:
                 explicit=args.codex_skills_dir,
                 custom_home=custom_home,
             )
-            targets = unique_roots([selected, claude_home / "skills"])
+            roots = {"Codex": selected, "Claude": claude_home / "skills"}
             antigravity_skills = None
             if include_antigravity:
                 antigravity_skills = antigravity_home / "skills"
-                targets = unique_roots(targets + [antigravity_skills])
+                roots["Antigravity"] = antigravity_skills
+            if args.action == "status":
+                return installation_status(
+                    repo, sources, source_roots, roots, codex_home, claude_home,
+                    antigravity_home if include_antigravity else None, as_json=args.json,
+                )
+            targets = unique_roots(list(roots.values()))
             install(repo, sources, targets, args.copy, source_roots=source_roots)
             if args.lit_email is not None:
                 email_path = configure_lit_email(user_home, args.lit_email)
@@ -1065,6 +1159,12 @@ def main(argv: list[str] | None = None) -> int:
             uninstall(uninstall_source_roots, uninstall_sources, targets)
             print("Done. Unowned entries and changed copies were preserved.")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        if args.action == "status":
+            if args.json:
+                print(json.dumps({"current": False, "error": str(error)}))
+            else:
+                print(f"Inspection error: {error}", file=sys.stderr)
+            return 2
         print(f"Installation error: {error}", file=sys.stderr)
         return 1
     return 0

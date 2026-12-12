@@ -22,8 +22,11 @@ committing, or discarding it. Sync never pushes, reviews, or merges PRs.
 ## Refresh installs
 
 Record the pre-sync skill directory set and compare it with the resulting head.
-Inspect actual installed roots and mode; use the installer's documented root
-selection rather than assuming one client-specific directory.
+From the managed clone, run `python3 -B scripts/manage_installation.py status --json`
+before and after refresh with the installation's discovery options. Inspect each
+client's root, linked or copied entries, drift and hook modes. Exit 1 reports
+drift, including new or retired skills. Resolve inspection errors before choosing
+an installation target. Older clones without `status` need the same checks by hand.
 
 - Symlink installs follow existing source files. Run the installer when skills
   were added or removed. It removes only retired links demonstrably owned by this
