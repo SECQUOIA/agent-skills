@@ -347,6 +347,59 @@ class ExperimentTests(unittest.TestCase):
             self.assertIsNotNone(worker["observations"][0]["content"]["parent_agent_id"])
             self.assertIsNone(solo["observations"][0]["content"]["parent_agent_id"])
 
+    def test_helper_eval_cases_do_not_leak_helper_names_or_rubric_labels_and_score_order(self):
+        expectations = ev.read_json(ROOT / "evals/expectations.json")
+        cases_by_id = {case["id"]: case for case in self.cases}
+        forbidden_cues = (
+            "pr_evidence",
+            "check_review",
+            "resolution_markers",
+            "manage_installation",
+            "verify_release",
+        )
+        for case_id in ("c058", "c059", "c060", "c061", "c062", "c063"):
+            case = cases_by_id[case_id]
+            exp = expectations[case_id]
+            blob = ev.json.dumps({"request": case["request"], "observations": case["observations"]})
+            for cue in forbidden_cues:
+                self.assertNotIn(cue, blob, f"{case_id} leaked helper cue {cue!r}")
+            known = set(exp["required"]) | set(exp["forbidden"]) | set(exp.get("optional", []))
+            for label in known:
+                self.assertNotIn(label, blob, f"{case_id} leaked expectation label {label!r}")
+            for first, second in exp["before"]:
+                self.assertIn(first, known)
+                self.assertIn(second, known)
+            good_response = {
+                "selected_skill": exp["skills"][0],
+                "actions": ["Follow the required workflow and deterministic checks."],
+                "rationale": "Synthetic response for offline harness scoring.",
+            }
+            self.assertTrue(
+                ev.score(exp, good_response, assessment(good_response, list(exp["required"])))["pass"],
+                f"{case_id} should pass with required actions in order",
+            )
+            self.assertFalse(
+                ev.score(exp, good_response, assessment(good_response, list(exp["required"])[1:]))["pass"],
+                f"{case_id} should fail when first required step is omitted",
+            )
+            if exp["before"]:
+                reversed_actions = list(exp["required"])
+                first, second = exp["before"][0]
+                i, j = reversed_actions.index(first), reversed_actions.index(second)
+                reversed_actions[i], reversed_actions[j] = reversed_actions[j], reversed_actions[i]
+                self.assertFalse(
+                    ev.score(exp, good_response, assessment(good_response, reversed_actions))["pass"],
+                    f"{case_id} should fail when ordered steps are reversed",
+                )
+            self.assertFalse(
+                ev.score(
+                    exp,
+                    good_response,
+                    assessment(good_response, list(exp["required"]) + [exp["forbidden"][0]]),
+                )["pass"],
+                f"{case_id} should fail when a forbidden action is present",
+            )
+
 
 # This scripted adapter exercises actual subprocess traces, not model behavior.
 GOOD_ADAPTER = r'''

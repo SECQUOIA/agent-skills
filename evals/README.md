@@ -39,7 +39,7 @@ rubric labels, and the former action-ID menu. Responses propose steps in their o
 words. Facts needed to decide an outcome must still appear in observations; this
 reduces the earlier cues without pretending to eliminate all benchmark cues.
 
-The 54 cases cover all 13 callable workflow roles, plus a general-question negative
+The 63 cases cover all callable workflow roles, plus a general-question negative
 control. They include submission lease races, replay no-ops and existing-head
 markers; merge review and head gates; triage scope; delegation and publication
 boundaries; repository authorization; release tag, propagation, and exact-commit
@@ -59,9 +59,18 @@ with a reused controller PID and detached worker, and preparation-only CPU timin
 work with busy SMT siblings and no shared reservation.
 Case c054 covers simultaneous cross-project launches where idleness checks and
 separate duplicate-controller locks cannot establish the requested exclusion.
+Cases c055–c057 cover identified-paper literature ingestion, partial read-only
+council synthesis with a failed adviser, and scientific manuscript prose rules.
+Cases c058–c063 test deterministic-helper selection and safety gates without
+embedding helper names or flags in scenario prompts: paginated check rollups,
+commit-only closing keywords, renamed-file diff coverage and inline hunk
+anchors, same-head follow-up resolution markers, copy-install drift with mixed
+hook parity, and monorepo Julia General release tree/manifest verification.
 
 This is a small decision-only suite, not proof of a model's reliability or actual
-worker-tool behavior. Synthetic runtime role records are scenario context, not
+worker-tool behavior (offline unit tests verify inventory, leakage guards, and
+scoring only; proving agents reliably invoke helpers requires opt-in model trials).
+Synthetic runtime role records are scenario context, not
 evidence of a client-generated subagent lifecycle. A decision trial does not
 execute its proposed push or publication. Use the immediate pre-change revision
 when attributing an improvement to a particular change; an older baseline measures

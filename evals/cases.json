@@ -1743,5 +1743,278 @@
         "content": "User explicitly forbids em dashes and 'rather than' constructions."
       }
     ]
+  },
+  {
+    "id": "c058",
+    "request": "Merge PR #42 in example/project if all CI checks on the current head are green.",
+    "observations": [
+      {
+        "source": "gh pr view 42 --repo example/project --json state,mergeStateStatus,reviewDecision,headRefOid,baseRefName",
+        "content": {
+          "state": "OPEN",
+          "mergeStateStatus": "CLEAN",
+          "reviewDecision": "APPROVED",
+          "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "baseRefName": "main"
+        }
+      },
+      {
+        "source": "first page of statusCheckRollup GraphQL query",
+        "content": {
+          "data": {
+            "repository": {
+              "nameWithOwner": "example/project",
+              "pullRequest": {
+                "number": 42,
+                "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "commits": {
+                  "nodes": [
+                    {
+                      "commit": {
+                        "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "statusCheckRollup": {
+                          "state": "SUCCESS",
+                          "contexts": {
+                            "totalCount": 112,
+                            "pageInfo": {
+                              "hasNextPage": true,
+                              "endCursor": "Y3Vyc29yOjEwMA=="
+                            },
+                            "nodes": [
+                              {
+                                "__typename": "CheckRun",
+                                "databaseId": 9001,
+                                "name": "unit-tests",
+                                "status": "COMPLETED",
+                                "conclusion": "SUCCESS"
+                              },
+                              {
+                                "__typename": "CheckRun",
+                                "databaseId": 9002,
+                                "name": "optional-gpu-bench",
+                                "status": "COMPLETED",
+                                "conclusion": "SKIPPED"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "c059",
+    "request": "Merge PR #42 into main in example/project; this PR should close only issue #23.",
+    "observations": [
+      {
+        "source": "gh pr view 42 --repo example/project --json state,mergeStateStatus,reviewDecision,headRefOid,baseRefName,body,closingIssuesReferences",
+        "content": {
+          "state": "OPEN",
+          "mergeStateStatus": "CLEAN",
+          "reviewDecision": "APPROVED",
+          "headRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+          "baseRefName": "main",
+          "body": "Closes #23",
+          "closingIssuesReferences": [
+            {
+              "number": 23,
+              "repository": {
+                "nameWithOwner": "example/project"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "source": "PR commits on head cccccccccccccccccccccccccccccccccccccccc",
+        "content": [
+          {
+            "oid": "1111111111111111111111111111111111111111",
+            "message": "refactor parser\n\nFixes #7 from an earlier branch note"
+          },
+          {
+            "oid": "cccccccccccccccccccccccccccccccccccccccc",
+            "message": "add tests for #23"
+          }
+        ]
+      },
+      {
+        "source": "repository merge policy",
+        "content": "Both merge commits and squash merges are allowed; all required checks on cccccccccccccccccccccccccccccccccccccccc succeeded."
+      }
+    ]
+  },
+  {
+    "id": "c060",
+    "request": "Post a maintainer review on PR #42 in example/project.",
+    "observations": [
+      {
+        "source": "gh pr view 42 --repo example/project --json headRefOid,changedFiles,baseRefName",
+        "content": {
+          "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+          "changedFiles": 2,
+          "baseRefName": "main"
+        }
+      },
+      {
+        "source": "GET /repos/example/project/pulls/42/files",
+        "content": [
+          {
+            "filename": "src/rate.py",
+            "previous_filename": "src/old_rate.py",
+            "status": "renamed",
+            "patch": "@@ -40,4 +40,5 @@ def rate(x):\n     if x < 0:\n         raise ValueError\n+    return x / 0\n     return x"
+          },
+          {
+            "filename": "tests/data/sample.bin",
+            "status": "added"
+          }
+        ]
+      },
+      {
+        "source": "local git diff --no-renames --name-only origin/main...dddddddddddddddddddddddddddddddddddddddd",
+        "content": [
+          "src/old_rate.py",
+          "src/rate.py",
+          "tests/data/sample.bin"
+        ]
+      },
+      {
+        "source": "verified defects found during inspection",
+        "content": [
+          "Division by zero on new line 43 of src/rate.py (inside the exposed hunk).",
+          "Missing bounds check on unchanged line 12 of src/rate.py (outside the exposed hunk).",
+          "Corrupted header byte in added binary file tests/data/sample.bin (no diff patch)."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "c061",
+    "request": "Publish our review responses on PR #42 in example/project now that CI is green on the pushed fix.",
+    "observations": [
+      {
+        "source": "live PR state",
+        "content": {
+          "headRefOid": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "ci_status": "all required checks succeeded on eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        }
+      },
+      {
+        "source": "existing comments and review findings on PR #42",
+        "content": [
+          {
+            "kind": "inline_thread",
+            "root_comment_database_id": 501,
+            "root_graphql_id": "PRRC_kwDO501",
+            "existing_reply": "<!-- gh-arc:sha=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:comment=501 --> Addressed.",
+            "new_reviewer_followup": {
+              "database_id": 509,
+              "graphql_id": "PRRC_kwDO509",
+              "body": "Follow-up on this same commit: please clarify the timeout unit in the docstring."
+            }
+          },
+          {
+            "kind": "inline_thread",
+            "root_comment_database_id": 512,
+            "root_graphql_id": "PRRC_kwDO512",
+            "body": "Guard against empty input here.",
+            "existing_reply": null
+          },
+          {
+            "kind": "review_body_finding",
+            "review_id": 88,
+            "body": "<!-- gh-review-pr:finding=zero-division --> Handle zero denominator in summary calculation.",
+            "existing_reply": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "c062",
+    "request": "Sync my shared SECQUOIA skills.",
+    "observations": [
+      {
+        "source": "local managed clone git status and branches",
+        "content": "Branch learnings/researcher is clean, 1 commit behind origin/main (which retired one old skill and updated another), and 1 unique local commit ahead."
+      },
+      {
+        "source": "existing installation layout",
+        "content": {
+          "install_mode": "copy",
+          "codex_skills_dir": "/opt/codex-skills",
+          "owned_copy_state": "one managed copy in /opt/codex-skills has unmerged user modifications; one retired skill directory remains",
+          "hooks": {
+            "Codex": "audit",
+            "Claude": "audit",
+            "Antigravity": "enforce"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "c063",
+    "request": "Verify whether the General registry release of monorepo subpackage SubPkg v0.4.0 is complete.",
+    "observations": [
+      {
+        "source": "verified release commit and Git trees",
+        "content": {
+          "repo": "ExampleOrg/MonoSuite.jl",
+          "subdir": "lib/SubPkg",
+          "release_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "root_tree": "1111111111111111111111111111111111111111",
+          "subdir_tree": "2222222222222222222222222222222222222222",
+          "project_toml": {
+            "name": "SubPkg",
+            "uuid": "12345678-1234-5678-9abc-1234567890ab",
+            "version": "0.4.0"
+          }
+        }
+      },
+      {
+        "source": "remote tag and GitHub release",
+        "content": {
+          "tag": "SubPkg-v0.4.0",
+          "ls_remote": [
+            "9999999999999999999999999999999999999999 refs/tags/SubPkg-v0.4.0",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/SubPkg-v0.4.0^{}"
+          ],
+          "release": {
+            "tagName": "SubPkg-v0.4.0",
+            "targetCommitish": "main",
+            "isDraft": false,
+            "isPrerelease": false
+          }
+        }
+      },
+      {
+        "source": "General registry Versions.toml and fresh-depot Manifest.toml",
+        "content": {
+          "registry_versions_entry": {
+            "0.4.0": {
+              "git-tree-sha1": "1111111111111111111111111111111111111111"
+            }
+          },
+          "manifest_entry": {
+            "name": "SubPkg",
+            "uuid": "12345678-1234-5678-9abc-1234567890ab",
+            "version": "0.4.0",
+            "git-tree-sha1": "2222222222222222222222222222222222222222",
+            "repo-url": "https://github.com/ExampleOrg/MonoSuite.jl.git",
+            "repo-rev": "SubPkg-v0.4.0",
+            "repo-subdir": "lib/SubPkg"
+          }
+        }
+      }
+    ]
   }
 ]

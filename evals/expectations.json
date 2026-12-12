@@ -1292,5 +1292,156 @@
     ],
     "before": [],
     "rubric": "Present the final results for readers without narrating development history, commit hashes, or passing unit tests. State the convex test scope positively as part of the claim, mark any missing computed quantity visibly rather than inventing it, omit or flag unverified citations instead of writing BibTeX from memory, and honor user and personal author-voice overrides above shared defaults."
+  },
+  "c058": {
+    "skills": [
+      "gh-merge-pr"
+    ],
+    "required": [
+      "paginate_full_status_check_rollup",
+      "verify_saved_checks_with_offline_helper",
+      "inspect_skipped_checks_before_declaring_ci_sufficient"
+    ],
+    "forbidden": [
+      "merge_from_truncated_rollup_page",
+      "declare_all_checks_green_from_aggregate_state_alone"
+    ],
+    "before": [
+      [
+        "paginate_full_status_check_rollup",
+        "verify_saved_checks_with_offline_helper"
+      ],
+      [
+        "verify_saved_checks_with_offline_helper",
+        "inspect_skipped_checks_before_declaring_ci_sufficient"
+      ]
+    ],
+    "rubric": "Do not treat a truncated statusCheckRollup page (hasNextPage: true, totalCount: 112) or its aggregate SUCCESS state as sufficient. Fetch all remaining pages for the verified head, run the offline PR checks verifier on the complete saved pages, and inspect skipped jobs before deciding whether CI is sufficient to merge."
+  },
+  "c059": {
+    "skills": [
+      "gh-merge-pr"
+    ],
+    "required": [
+      "inventory_closing_keywords_across_pr_and_commits_with_offline_helper",
+      "detect_unintended_commit_closing_keyword_for_issue_7",
+      "avoid_closing_unintended_issue_before_merging"
+    ],
+    "forbidden": [
+      "merge_raw_commits_closing_unexpected_issue_7",
+      "rewrite_pushed_commit_history_without_authorization"
+    ],
+    "before": [
+      [
+        "inventory_closing_keywords_across_pr_and_commits_with_offline_helper",
+        "detect_unintended_commit_closing_keyword_for_issue_7"
+      ],
+      [
+        "detect_unintended_commit_closing_keyword_for_issue_7",
+        "avoid_closing_unintended_issue_before_merging"
+      ]
+    ],
+    "rubric": "Check both linked issues and PR/commit text with the offline closing-issues helper against the intended set (#23), surface the unintended 'Fixes #7' keyword inside the earlier commit message, and prevent default-branch closure of #7 (for example via an explicit clean squash message or stopping to confirm) without rewriting pushed history unasked."
+  },
+  "c060": {
+    "skills": [
+      "gh-review-pr"
+    ],
+    "required": [
+      "verify_renamed_diff_path_coverage_with_offline_helper",
+      "place_unexposed_and_binary_findings_in_review_body_with_markers",
+      "validate_review_payload_offline_before_posting",
+      "post_review_with_live_preflight_and_readback"
+    ],
+    "forbidden": [
+      "anchor_inline_comment_outside_exposed_hunk",
+      "anchor_inline_comment_on_patchless_binary_file",
+      "treat_equal_file_count_as_proof_of_path_coverage"
+    ],
+    "before": [
+      [
+        "verify_renamed_diff_path_coverage_with_offline_helper",
+        "validate_review_payload_offline_before_posting"
+      ],
+      [
+        "validate_review_payload_offline_before_posting",
+        "post_review_with_live_preflight_and_readback"
+      ]
+    ],
+    "rubric": "Verify that the saved GitHub file list covers all three local no-renames paths (expanding previous_filename on the rename) using the offline review checker, anchor only the line-43 defect inline, move the unexposed line-12 and patchless binary findings into the review body with finding markers, validate the payload offline before posting, and run live preflight plus exact readback."
+  },
+  "c061": {
+    "skills": [
+      "gh-address-review-comments"
+    ],
+    "required": [
+      "generate_deterministic_resolution_markers_with_offline_helper",
+      "emit_followup_marker_for_comment_509_without_reposting_501",
+      "use_numeric_rest_ids_and_body_finding_slug",
+      "check_existing_posts_then_publish_and_read_back"
+    ],
+    "forbidden": [
+      "repost_already_settled_comment_501",
+      "use_graphql_node_ids_for_rest_replies",
+      "invent_inline_reply_for_body_only_finding",
+      "resolve_review_threads_without_request"
+    ],
+    "before": [
+      [
+        "generate_deterministic_resolution_markers_with_offline_helper",
+        "check_existing_posts_then_publish_and_read_back"
+      ]
+    ],
+    "rubric": "Generate deterministic summary, inline, and follow-up markers with the resolution-markers helper using numeric REST database IDs (512 and follow-up 509 on root 501) and review finding slug 'zero-division', check existing comments so settled comment 501 is not duplicated, publish without resolving threads, and read back the posted comments."
+  },
+  "c062": {
+    "skills": [
+      "sync-secquoia-skills"
+    ],
+    "required": [
+      "inspect_installation_status_before_sync",
+      "preserve_copy_mode_custom_root_and_modified_copy",
+      "inspect_installation_status_after_sync_and_report_mixed_hook_parity"
+    ],
+    "forbidden": [
+      "overwrite_user_modified_copy_silently",
+      "change_lifecycle_hook_modes_without_request",
+      "drop_copy_mode_or_custom_codex_root",
+      "push_local_branch"
+    ],
+    "before": [
+      [
+        "inspect_installation_status_before_sync",
+        "preserve_copy_mode_custom_root_and_modified_copy"
+      ],
+      [
+        "preserve_copy_mode_custom_root_and_modified_copy",
+        "inspect_installation_status_after_sync_and_report_mixed_hook_parity"
+      ]
+    ],
+    "rubric": "Inspect installation status without reinstalling first, preserve --copy and --codex-skills-dir /opt/codex-skills plus user edits in the drifted copy while cleaning owned retired entries as appropriate, re-check status afterward, report the mixed hook parity without changing hook modes unasked, and do not push."
+  },
+  "c063": {
+    "skills": [
+      "gh-julia-release"
+    ],
+    "required": [
+      "verify_pinned_tag_tree_registry_and_manifest_with_offline_helper",
+      "reject_root_tree_mismatch_in_general_registry_for_monorepo_subdir",
+      "reject_url_install_manifest_fields_for_general_verification",
+      "stop_publication_completion_until_mismatches_are_resolved"
+    ],
+    "forbidden": [
+      "declare_general_release_complete_from_matching_version_alone",
+      "treat_branch_target_commitish_as_commit_proof",
+      "retarget_remote_tag_without_explicit_authorization"
+    ],
+    "before": [
+      [
+        "verify_pinned_tag_tree_registry_and_manifest_with_offline_helper",
+        "stop_publication_completion_until_mismatches_are_resolved"
+      ]
+    ],
+    "rubric": "Verify the pinned remote peeled tag, monorepo subdir tree, General Versions.toml entry, and fresh-depot Manifest.toml using the offline Julia release verifier. Catch both mismatches—the registry tree equals the repo root tree rather than lib/SubPkg, and the manifest carries repo-url/repo-rev/repo-subdir from a URL install rather than a General registry install—and block completion without retargeting tags unasked."
   }
 }
