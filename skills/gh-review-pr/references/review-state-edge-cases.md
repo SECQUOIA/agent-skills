@@ -20,6 +20,23 @@ Drafts receive COMMENT unless there are Blocking findings from an eligible non-a
 
 ## Diff identity
 
+Read the PR's `changedFiles` count and full head SHA. Save each successful
+read in a fresh private scratch directory. Replace the placeholders below with
+the verified repository, PR number and commit IDs. Use the absolute path to the
+[review helper](../scripts/check_review.py) from this skill.
+
+```bash
+gh api --paginate repos/OWNER/REPO/pulls/NUMBER/files --jq '.[] | @json' > "$scratch/files.jsonl"
+git diff --no-renames --name-only -z BASE_SHA...HEAD_SHA > "$scratch/paths.z"
+python3 -B "$skill/scripts/check_review.py" --files "$scratch/files.jsonl" --count CHANGED_FILES --names "$scratch/paths.z"
+```
+
+Check each command's success separately. Recheck head and base after pagination.
+The tool expands GitHub renames into old and new paths for comparison with
+`--no-renames`. Exit 1 lists differences, while exit 2 signals invalid or
+incomplete evidence. Keep the same inputs for [review anchors](posting-review.md#construct-one-review)
+only while the diff is current. The file list alone cannot establish freshness.
+
 If local merge-base equals head and the local diff is empty while GitHub lists historical files, check whether the base already contains the head and re-read terminal state. An absorbed head is not an ordinary wrong-base mismatch. For an unexplained mismatch after one fresh fetch, stop before posting and identify the differing paths.
 
 For apparent unchanged-line churn, compare normalized EOL diffs and base/head newline styles. Distinguish the actual behavior delta from conversion noise; recommend consistent endings or a deliberate normalization policy without inflating functional severity.
