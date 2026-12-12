@@ -41,3 +41,9 @@ Diagnose actual failures attributable to the changes within the authorized scope
 When publication is authorized, read [resolution publication](references/publishing-resolutions.md) and the shared [GitHub write rules](../gh-workflow-conventions/references/github-writes.md) before writing. Refresh targets before claiming completeness. Publish one new batch summary and each required inline reply, verify stored bodies and markers, and request eligible reviewers once. Preserve existing PR text and comments; editing a named prior surface needs explicit authorization. Never mark threads resolved in this workflow.
 
 Return PR link, actual fixing commits, relevant checks/CI at the pushed head, each material deferred or declined target, comment/reply and reviewer-request results, and remaining gates. If scope stopped before publication, report the concrete unposted resolutions and authorized work completed.
+
+## Available Scripts
+
+| Script | Purpose | Arguments |
+|---|---|---|
+| [resolution_markers.py](scripts/resolution_markers.py) | Generate one batch ID and the summary and reply markers offline | `--head SHA --summary FILE --targets FILE` |
