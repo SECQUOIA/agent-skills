@@ -98,9 +98,12 @@ class EvidenceTests(unittest.TestCase):
         for pages in (
             "", "{", "null", [wrong_repo], [checks([RUN], number=8)],
             [checks([RUN], oid=OLDER)], [checks([RUN], headRefOid=OLDER)],
+            # An internally consistent green snapshot can still be for another head.
+            [checks([RUN], oid=OLDER, headRefOid=OLDER)],
             [dict(checks([RUN]), errors=[{"message": "partial"}])],
             [first], [checks([RUN], total=2)], [first, checks([RUN], 2)],
             [first, checks([CONTEXT], 2, headRefOid=OLDER)],
+            [first, checks([CONTEXT], 2, headRefOid=OLDER, oid=OLDER)],
             [first, checks([CONTEXT], 2, state="PENDING")],
             [checks([RUN]), checks([CONTEXT])], [first, checks([CONTEXT], 1)],
         ):
