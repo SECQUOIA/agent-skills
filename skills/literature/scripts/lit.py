@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import email.utils
+import errno
 import fcntl
 import hashlib
 from html.parser import HTMLParser
@@ -19,14 +21,16 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -73,6 +77,95 @@ GET_INTERVALS = {
     "export.arxiv.org": 3.0,
     "www.ebi.ac.uk": 0.15,
 }
+KB_LOCK_BUSY_EXIT = 75
+DEFAULT_KB_LOCK_TIMEOUT = 30.0
+
+
+class KBLockTimeoutError(TimeoutError):
+    pass
+
+
+class KBLockError(OSError):
+    pass
+
+
+def kb_lock_timeout(override: float | None = None) -> float:
+    raw = os.environ.get("LIT_KB_LOCK_TIMEOUT", "").strip() if override is None else str(override)
+    if not raw:
+        return DEFAULT_KB_LOCK_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"invalid lock timeout: {raw!r}") from exc
+    if value < 0 or value != value or value == float("inf"):
+        raise ValueError(f"lock timeout must be a finite non-negative number: {raw!r}")
+    return value
+
+
+@contextmanager
+def kb_lock(kb: Path, *, shared: bool = False, timeout: float | None = None) -> Iterator[None]:
+    kb_root = kb.absolute()
+    if os.path.islink(kb_root):
+        raise KBLockError(f"{kb_root}: knowledge-base root is a symlink")
+    if not kb_root.is_dir():
+        raise KBLockError(f"{kb_root}: knowledge-base directory is missing")
+    wait_seconds = kb_lock_timeout(timeout)
+    lock_path = kb_root / ".lock"
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        raise KBLockError(f"{lock_path}: cannot open lock file safely ({exc})") from exc
+    locked = False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise KBLockError(f"{lock_path}: lock path must be a regular file")
+        mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(fd, mode)
+                locked = True
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise KBLockTimeoutError(f"KB_BUSY={kb_root}")
+                time.sleep(min(0.05, max(0.005, remaining)))
+            except OSError as exc:
+                if exc.errno in {errno.EACCES, errno.EAGAIN}:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise KBLockTimeoutError(f"KB_BUSY={kb_root}")
+                    time.sleep(min(0.05, max(0.005, remaining)))
+                else:
+                    raise KBLockError(f"{lock_path}: filesystem locking failed ({exc})") from exc
+        yield
+    finally:
+        if locked:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
+
+
+def atomic_write_text(target: Path, content: str) -> None:
+    if target.is_symlink():
+        raise OSError(f"{target}: refusing to overwrite symlink")
+    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def text(value: Any) -> str:
@@ -198,19 +291,70 @@ def kb_structure_errors(kb: Path) -> list[str]:
 def command_init(args: argparse.Namespace) -> int:
     project = args.project.absolute()
     kb = project / "literature"
-    if kb.is_symlink():
-        print(f"ERROR: knowledge-base path is a symlink: {kb}", file=sys.stderr)
-        return 1
-    if kb.exists():
-        print(f"ERROR: knowledge base already exists: {kb}", file=sys.stderr)
-        return 1
     if not project.is_dir():
         print(f"ERROR: project directory does not exist: {project}", file=sys.stderr)
         return 1
-    template = Path(__file__).resolve().parent.parent / "assets" / "kb-template"
-    shutil.copytree(template, kb, symlinks=True)
-    generate_derived(kb, {})
-    ensure_git_ignored(kb)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    dir_fd = os.open(project, dir_flags)
+    locked = False
+    try:
+        try:
+            wait_seconds = kb_lock_timeout(getattr(args, "lock_timeout", None))
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    print(f"KB_BUSY={kb}", file=sys.stderr)
+                    return KB_LOCK_BUSY_EXIT
+                time.sleep(min(0.05, max(0.005, remaining)))
+            except OSError as exc:
+                if exc.errno in {errno.EACCES, errno.EAGAIN}:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        print(f"KB_BUSY={kb}", file=sys.stderr)
+                        return KB_LOCK_BUSY_EXIT
+                    time.sleep(min(0.05, max(0.005, remaining)))
+                else:
+                    print(f"ERROR: {project}: filesystem locking failed ({exc})", file=sys.stderr)
+                    return 1
+        if kb.is_symlink():
+            print(f"ERROR: knowledge-base path is a symlink: {kb}", file=sys.stderr)
+            return 1
+        if kb.exists():
+            print(f"ERROR: knowledge base already exists: {kb}", file=sys.stderr)
+            return 1
+        template = Path(__file__).resolve().parent.parent / "assets" / "kb-template"
+        stage = unique_staging_path(project, ".literature-init")
+        try:
+            shutil.copytree(template, stage, symlinks=True)
+            generate_derived(stage, {})
+            os.rename(stage, kb)
+        except OSError as exc:
+            shutil.rmtree(stage, ignore_errors=True)
+            if exc.errno in {errno.EEXIST, errno.ENOTEMPTY, errno.EISDIR, errno.ENOTDIR} or kb.exists() or kb.is_symlink():
+                print(f"ERROR: knowledge base already exists: {kb}", file=sys.stderr)
+                return 1
+            print(f"ERROR: could not initialize knowledge base: {exc}", file=sys.stderr)
+            return 1
+        except BaseException:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+        ensure_git_ignored(kb)
+    finally:
+        if locked:
+            try:
+                fcntl.flock(dir_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(dir_fd)
     print(f"INITIALIZED={kb}")
     return 0
 
@@ -350,7 +494,15 @@ def command_dedup(args: argparse.Namespace) -> int:
         groups[find(index)].append(index)
     candidates = [merge_group(records, indexes) for _, indexes in sorted(groups.items(), key=lambda item: min(item[1]))]
 
-    papers = kb_papers(args.kb)
+    try:
+        with kb_lock(args.kb, shared=True, timeout=getattr(args, "lock_timeout", None)):
+            papers = kb_papers(args.kb)
+    except KBLockTimeoutError as exc:
+        print(str(exc), file=sys.stderr)
+        return KB_LOCK_BUSY_EXIT
+    except (KBLockError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     kb_dois, kb_arxivs, kb_titles = identity_maps(papers)
     for number, candidate in enumerate(candidates, 1):
         candidate["id"] = f"{args.prefix}-N{number:03d}"
@@ -905,7 +1057,7 @@ def build_package(kb: Path, candidate: dict[str, Any], reason: str, slug: str,
             raise ValueError("staging directory is a symlink")
         staging_root.mkdir(exist_ok=True)
         stage = unique_staging_path(staging_root, slug)
-        stage.mkdir()
+        stage.mkdir(parents=True)
         temp_source = stage / "download"
         file_value = text(candidate.get("file"))
         if file_value:
@@ -1039,7 +1191,6 @@ def command_ingest(args: argparse.Namespace) -> int:
     try:
         candidates = read_jsonl(args.candidates)
         decisions = read_jsonl(args.decisions)
-        prior_results = read_jsonl(args.results) if args.results.exists() else []
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -1080,6 +1231,33 @@ def command_ingest(args: argparse.Namespace) -> int:
             print(f"ERROR: {error}", file=sys.stderr)
         return 1
 
+    try:
+        with kb_lock(args.kb, shared=False, timeout=getattr(args, "lock_timeout", None)):
+            structure_errors = kb_structure_errors(args.kb)
+            if structure_errors:
+                for error in structure_errors:
+                    print(f"ERROR: {error}", file=sys.stderr)
+                return 1
+            try:
+                prior_results = read_jsonl(args.results) if args.results.exists() else []
+            except ValueError as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            return _ingest_locked(args, candidates, by_id, prior_results)
+    except KBLockTimeoutError as exc:
+        print(str(exc), file=sys.stderr)
+        return KB_LOCK_BUSY_EXIT
+    except (KBLockError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def _ingest_locked(
+    args: argparse.Namespace,
+    candidates: list[dict[str, Any]],
+    by_id: dict[str, list[dict[str, Any]]],
+    prior_results: list[dict[str, Any]],
+) -> int:
     papers = kb_papers(args.kb)
     doi_map, arxiv_map, _ = identity_maps(papers)
     hashes = {text(data.get("source_sha256")): slug for slug, data in papers.items() if text(data.get("source_sha256"))}
@@ -1227,7 +1405,7 @@ def generate_derived(kb: Path, papers: dict[str, dict[str, Any]]) -> None:
                     suffix = f" {'; '.join(details)}" if details else ""
                 lines.append(f"- [[{slug}]] — {text(data.get('title'))} — {text(data.get('authors'))} ({text(data.get('year'))}), {text(data.get('venue'))}.{suffix}")
         lines.append("")
-    (kb / "index.md").write_text("\n".join(lines), encoding="utf-8")
+    atomic_write_text(kb / "index.md", "\n".join(lines))
 
     entries: list[str] = []
     kinds = {
@@ -1259,7 +1437,7 @@ def generate_derived(kb: Path, papers: dict[str, dict[str, Any]]) -> None:
             fields.append(("url", text(data.get("url"))))
         entry = [f"@{kind}{{{slug},"] + [f"  {key} = {{{value}}}," for key, value in fields] + ["}"]
         entries.append("\n".join(entry))
-    (kb / "references.bib").write_text("\n\n".join(entries) + ("\n" if entries else ""), encoding="utf-8")
+    atomic_write_text(kb / "references.bib", "\n\n".join(entries) + ("\n" if entries else ""))
 
 
 def rate_lock(host: str, interval: float, cooldown: float | None = None) -> None:
@@ -1421,6 +1599,27 @@ def command_get(args: argparse.Namespace) -> int:
 
 def command_check(args: argparse.Namespace) -> int:
     kb = args.kb.absolute()
+    structure_errors = kb_structure_errors(kb)
+    if structure_errors:
+        for error in structure_errors:
+            print(f"ERROR: {error}")
+        print("WARNING: unread packages: 0")
+        print(f"KB_CHECK=errors={len(structure_errors)}")
+        print("UNREAD=0")
+        print("READ_UNCITED=0")
+        return 1
+    try:
+        with kb_lock(kb, shared=False, timeout=getattr(args, "lock_timeout", None)):
+            return _check_locked(kb)
+    except KBLockTimeoutError as exc:
+        print(str(exc), file=sys.stderr)
+        return KB_LOCK_BUSY_EXIT
+    except (KBLockError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def _check_locked(kb: Path) -> int:
     errors: list[str] = []
     warnings: list[str] = []
     papers: dict[str, dict[str, Any]] = {}
@@ -1608,6 +1807,7 @@ def parser() -> argparse.ArgumentParser:
         description="Initialize a project knowledge base.",
     )
     init_parser.add_argument("project", type=Path, help="project directory")
+    init_parser.add_argument("--lock-timeout", type=float, default=None, help="seconds to wait for the project lock")
     init_parser.set_defaults(function=command_init)
     dedup_parser = commands.add_parser(
         "dedup", help="deduplicate researcher lane files",
@@ -1616,6 +1816,7 @@ def parser() -> argparse.ArgumentParser:
     dedup_parser.add_argument("--kb", type=Path, required=True, help="knowledge-base directory")
     dedup_parser.add_argument("--prefix", required=True, help="stable candidate ID prefix")
     dedup_parser.add_argument("--out", type=Path, required=True, help="output candidates JSON Lines file")
+    dedup_parser.add_argument("--lock-timeout", type=float, default=None, help="seconds to wait for the KB lock")
     dedup_parser.add_argument("lanes", type=Path, nargs="+", help="researcher lane JSON Lines files")
     dedup_parser.set_defaults(function=command_dedup)
     ingest_parser = commands.add_parser(
@@ -1626,12 +1827,14 @@ def parser() -> argparse.ArgumentParser:
     ingest_parser.add_argument("--candidates", type=Path, required=True, help="deduplicated candidates JSON Lines file")
     ingest_parser.add_argument("--decisions", type=Path, required=True, help="adjudication decisions JSON Lines file")
     ingest_parser.add_argument("--results", type=Path, required=True, help="append-only results JSON Lines file")
+    ingest_parser.add_argument("--lock-timeout", type=float, default=None, help="seconds to wait for the KB lock")
     ingest_parser.set_defaults(function=command_ingest)
     check_parser = commands.add_parser(
         "check", help="validate and regenerate derived files",
         description="Validate the knowledge base and regenerate derived files.",
     )
     check_parser.add_argument("kb", type=Path, help="knowledge-base directory")
+    check_parser.add_argument("--lock-timeout", type=float, default=None, help="seconds to wait for the KB lock")
     check_parser.set_defaults(function=command_check)
     get_parser = commands.add_parser(
         "get", help="make a paced scholarly HTTP GET",

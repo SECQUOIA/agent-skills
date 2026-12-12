@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import contextlib
+import errno
+import fcntl
 import hashlib
 import importlib.util
 import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1373,6 +1376,187 @@ class LitCoreTests(unittest.TestCase):
         topic.write_text(f"Unsupported page claim [[{paywalled_slug}]] p.1.\n", encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(lit.main(["check", str(kb)]), 1)
+
+    def _init_kb(self) -> Path:
+        with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.root)}), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(lit.main(["init", str(self.project)]), 0)
+        return self.project / "literature"
+
+    def test_kb_lock_timeout_leaves_kb_and_results_untouched(self) -> None:
+        kb = self._init_kb()
+        index_before = (kb / "index.md").read_bytes()
+        bib_before = (kb / "references.bib").read_bytes()
+        candidates = self.root / "candidates.jsonl"
+        decisions = self.root / "decisions.jsonl"
+        results = self.root / "results.jsonl"
+        candidates.write_text(json.dumps({
+            "id": "R1-N001", "title": "Locked Paper", "authors": "Doe, Jane", "year": 2026,
+            "doi": "10.1000/locked", "relevance": "Core",
+        }) + "\n", encoding="utf-8")
+        decisions.write_text(json.dumps({"id": "R1-N001", "accept": True, "reason": "Keep"}) + "\n", encoding="utf-8")
+
+        lock_path = kb / ".lock"
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(lit.main(["check", str(kb), "--lock-timeout", "0"]), 75)
+            self.assertIn(f"KB_BUSY={kb}", err.getvalue())
+            self.assertEqual((kb / "index.md").read_bytes(), index_before)
+            self.assertEqual((kb / "references.bib").read_bytes(), bib_before)
+
+            err2 = io.StringIO()
+            with contextlib.redirect_stderr(err2):
+                self.assertEqual(lit.main([
+                    "ingest", "--kb", str(kb), "--candidates", str(candidates),
+                    "--decisions", str(decisions), "--results", str(results), "--lock-timeout", "0",
+                ]), 75)
+            self.assertIn(f"KB_BUSY={kb}", err2.getvalue())
+            self.assertFalse(results.exists())
+            self.assertEqual([p for p in (kb / "papers").iterdir() if p.is_dir()], [])
+            self.assertFalse((kb / ".staging").exists())
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def test_kb_lock_rejects_symlink_and_unsupported_flock_and_releases_on_error(self) -> None:
+        kb = self._init_kb()
+        target = self.root / "outside-lock"
+        target.write_text("keep", encoding="utf-8")
+        (kb / ".lock").symlink_to(target)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(lit.main(["check", str(kb)]), 1)
+        self.assertIn("lock file", err.getvalue().lower())
+        (kb / ".lock").unlink()
+
+        err_nolck = io.StringIO()
+        with mock.patch.object(lit.fcntl, "flock", side_effect=OSError(errno.ENOLCK, "no locks")), contextlib.redirect_stderr(err_nolck):
+            self.assertEqual(lit.main(["check", str(kb)]), 1)
+        self.assertIn("filesystem locking failed", err_nolck.getvalue())
+
+        candidates = self.root / "c.jsonl"
+        decisions = self.root / "d.jsonl"
+        results = self.root / "r.jsonl"
+        candidates.write_text(json.dumps({
+            "id": "R1-N001", "title": "Boom Paper", "authors": "Doe, Jane", "year": 2026,
+            "doi": "10.1000/boom", "relevance": "Core",
+        }) + "\n", encoding="utf-8")
+        decisions.write_text(json.dumps({"id": "R1-N001", "accept": True, "reason": "Keep"}) + "\n", encoding="utf-8")
+        with mock.patch.object(lit, "build_package", side_effect=RuntimeError("injected")), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(lit.main([
+                "ingest", "--kb", str(kb), "--candidates", str(candidates),
+                "--decisions", str(decisions), "--results", str(results),
+            ]), 1)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(lit.main(["check", str(kb), "--lock-timeout", "0"]), 0)
+        self.assertIn("KB_CHECK=ok", out.getvalue())
+
+    def test_atomic_generate_derived_and_init_collision(self) -> None:
+        kb = self._init_kb()
+        original_index = (kb / "index.md").read_bytes()
+        with mock.patch.object(lit.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                lit.generate_derived(kb, {})
+        self.assertEqual((kb / "index.md").read_bytes(), original_index)
+        self.assertEqual(list(kb.glob(".index.md.*")), [])
+
+        outside = self.root / "outside-index.md"
+        outside.write_text("untouched", encoding="utf-8")
+        (kb / "index.md").unlink()
+        (kb / "index.md").symlink_to(outside)
+        with self.assertRaises(OSError):
+            lit.generate_derived(kb, {})
+        self.assertEqual(outside.read_text(encoding="utf-8"), "untouched")
+
+        project2 = self.root / "project-race"
+        project2.mkdir()
+        real_rename = os.rename
+
+        def racing_rename(src: os.PathLike[str] | str, dst: os.PathLike[str] | str) -> None:
+            dst_path = Path(dst)
+            dst_path.mkdir(exist_ok=True)
+            (dst_path / "README.md").write_text("existing", encoding="utf-8")
+            real_rename(src, dst)
+
+        err = io.StringIO()
+        with mock.patch.object(lit.os, "rename", side_effect=racing_rename), contextlib.redirect_stderr(err):
+            self.assertEqual(lit.main(["init", str(project2)]), 1)
+        self.assertIn("already exists", err.getvalue())
+        self.assertEqual(list(project2.glob(".literature-init-*")), [])
+
+    def test_concurrent_subprocess_ingests_and_check_serialize_cleanly(self) -> None:
+        kb = self._init_kb()
+        text_a = self.root / "a.txt"
+        text_b = self.root / "b.txt"
+        text_a.write_text("Unique body alpha for concurrent ingest test.\n" * 8, encoding="utf-8")
+        text_b.write_text("Unique body beta for concurrent ingest test.\n" * 8, encoding="utf-8")
+
+        def write_batch(name: str, rows: list[dict[str, object]]) -> tuple[Path, Path, Path]:
+            c_path = self.root / f"{name}-c.jsonl"
+            d_path = self.root / f"{name}-d.jsonl"
+            r_path = self.root / f"{name}-r.jsonl"
+            c_path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            d_path.write_text("".join(json.dumps({"id": r["id"], "accept": True, "reason": "Relevant"}) + "\n" for r in rows), encoding="utf-8")
+            return c_path, d_path, r_path
+
+        # Same DOI + colliding slug across two concurrent subprocesses.
+        c1, d1, r1 = write_batch("b1", [
+            {"id": "B1-N001", "title": "Shared DOI Paper", "authors": "Doe, Jane", "year": 2026, "doi": "10.1000/shared", "file": str(text_a), "relevance": "Core"},
+            {"id": "B1-N002", "title": "Colliding Slug Paper", "authors": "Doe, Jane", "year": 2026, "doi": "10.1000/slug-a", "relevance": "Core"},
+        ])
+        c2, d2, r2 = write_batch("b2", [
+            {"id": "B2-N001", "title": "Different Title Same DOI", "authors": "Smith, Bob", "year": 2026, "doi": "10.1000/shared", "file": str(text_b), "relevance": "Core"},
+            {"id": "B2-N002", "title": "Colliding Slug Paper", "authors": "Doe, Jane", "year": 2026, "doi": "10.1000/slug-b", "relevance": "Core"},
+        ])
+
+        # Hold the lock briefly so both ingest subprocesses and a check subprocess contend simultaneously.
+        lock_fd = os.open(kb / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        staging_entry = kb / ".staging" / "active-999"
+        staging_entry.mkdir(parents=True)
+        try:
+            env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(self.root))
+            p1 = subprocess.Popen(
+                [sys.executable, "-B", str(SCRIPT), "ingest", "--kb", str(kb), "--candidates", str(c1), "--decisions", str(d1), "--results", str(r1), "--lock-timeout", "15"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            )
+            p2 = subprocess.Popen(
+                [sys.executable, "-B", str(SCRIPT), "ingest", "--kb", str(kb), "--candidates", str(c2), "--decisions", str(d2), "--results", str(r2), "--lock-timeout", "15"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            )
+            p_check = subprocess.Popen(
+                [sys.executable, "-B", str(SCRIPT), "check", str(kb), "--lock-timeout", "15"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            )
+            # Clear active staging before releasing the lock, mimicking a live ingest finishing.
+            staging_entry.rmdir()
+            (kb / ".staging").rmdir()
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+
+        out1, err1 = p1.communicate(timeout=30)
+        out2, err2 = p2.communicate(timeout=30)
+        out_c, err_c = p_check.communicate(timeout=30)
+        self.assertEqual(p1.returncode, 0, f"p1 failed: {out1}\n{err1}")
+        self.assertEqual(p2.returncode, 0, f"p2 failed: {out2}\n{err2}")
+        self.assertEqual(p_check.returncode, 0, f"check failed: {out_c}\n{err_c}")
+        self.assertIn("KB_CHECK=ok", out_c)
+
+        rows1 = [json.loads(line) for line in r1.read_text(encoding="utf-8").splitlines()]
+        rows2 = [json.loads(line) for line in r2.read_text(encoding="utf-8").splitlines()]
+        shared_results = sorted([rows1[0]["result"], rows2[0]["result"]])
+        self.assertEqual(shared_results, ["already_in_kb", "created"])
+        slug_results = sorted([rows1[1]["result"], rows2[1]["result"]])
+        self.assertEqual(slug_results, ["created", "created"])
+        self.assertNotEqual(rows1[1]["slug"], rows2[1]["slug"])
+        final_check = io.StringIO()
+        with contextlib.redirect_stdout(final_check):
+            self.assertEqual(lit.main(["check", str(kb)]), 0)
+        self.assertIn("KB_CHECK=ok", final_check.getvalue())
 
 
 if __name__ == "__main__":
