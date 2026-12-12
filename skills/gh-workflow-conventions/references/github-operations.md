@@ -28,6 +28,41 @@ Use for target/ref identity and complete inventories. For CLI failures, use
   expose them, and REST `repos/OWNER/REPO/pulls/<N>` for `rebaseable` when
   selecting rebase.
 
+## PR evidence
+
+Use the [checks query](../scripts/checks.graphql) for current PR checks or the
+[closing query](../scripts/closing.graphql) for possible issue closures. Set
+`scripts` to this skill's absolute `scripts/` path, `kind` to `checks` or
+`closing`, and `snapshot` to a fresh private scratch file. Substitute the
+verified repository, number and independently resolved full head SHA.
+
+```bash
+gh api graphql --paginate -f owner=OWNER -f name=REPO -F number=N -F query=@"$scripts/$kind.graphql" > "$snapshot"
+```
+
+Only after a successful read, run the [offline check](../scripts/pr_evidence.py)
+on the raw pages. For `closing`, append one `--intended 'OWNER/REPO#123'` per
+issue the change should close. The default is no intended closures.
+
+```bash
+python3 -B "$scripts/pr_evidence.py" "$kind" "$snapshot" --repo OWNER/REPO --pr N --head SHA
+```
+
+Exit 2 means invalid, incomplete or mismatched evidence. Repair the read or
+verify equivalent data independently. A snapshot cannot replace the live
+precondition read before a write.
+
+- `checks` exits 0 only for a nonempty successful rollup where every observed
+  entry passed. Exit 1 includes absent, pending, skipped, neutral and unknown
+  results. Apply [CI policy](ci-and-checks.md) to the actual entries, triggers,
+  run attempts and logs. Duplicate names retain separate node IDs.
+- `closing` exits 1 for any unexpected linked issue or keyword match. Inspect
+  the reported sources even on a non-default base. It scans plain text in the
+  title (possible squash subject), body and commit messages, including examples
+  and code fences. It recognizes `#N`, `OWNER/REPO#N` and github.com issue URLs.
+  A match is a candidate. Verify the actual merge message, target branch and
+  [closure policy](github-writes.md#payload-and-linked-work) separately.
+
 ## Ref-pinned source
 
 - Resolve the live head and base branch separately. The REST PR's `.base.sha`

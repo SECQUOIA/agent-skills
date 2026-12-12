@@ -112,6 +112,7 @@ Run bundled helpers with `python3 -B`:
 
 | Script | Purpose | Arguments |
 |---|---|---|
+| [pr_evidence.py](scripts/pr_evidence.py) | Classify observed checks or inventory possible issue closures from [saved PR data](references/github-operations.md#pr-evidence) | `checks` or `closing`, then `FILE --repo OWNER/REPO --pr N --head SHA` |
 | `scripts/check_html_fragments.py` | Read-only offline check of owned static HTML fragment/anchor links under a rendered site root | `<rendered-root> --base-url <https://host/base/>` |
 
 ## Handoff
