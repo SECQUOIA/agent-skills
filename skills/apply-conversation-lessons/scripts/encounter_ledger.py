@@ -3201,7 +3201,7 @@ def _api_kind(tokens: list[str], cwd: str | None) -> str:
         return "read"
     if method in {"POST", "PATCH", "PUT", "DELETE"}:
         return "write"
-    if method == "GET":
+    if method in {"GET", "HEAD"}:
         return "read"
     if method:
         return "write"
@@ -4286,34 +4286,36 @@ def _created_target_from_response(
             flags=re.I,
         )
     }
-    number = ""
-    if len(urls) == 1:
-        url_host, owner, name, resource, candidate_number = next(iter(urls))
+    matching_urls = {
+        candidate_number
+        for url_host, owner, name, resource, candidate_number in urls
         if (
             url_host == host.lower()
             and (owner, name) == (expected_owner, expected_name)
             and resource == expected_resource
-        ):
-            number = candidate_number
-    elif not urls and operation.summary.startswith("gh api"):
+        )
+    }
+    number = ""
+    if len(matching_urls) == 1:
+        number = next(iter(matching_urls))
+    elif not matching_urls and operation.summary.startswith("gh api"):
         expected_api_resource = "pulls" if group == "pr" else "issues"
         api_urls = {
-            (url_host.lower(), owner.lower(), name.lower(), candidate_number)
+            candidate_number
             for url_host, owner, name, resource, candidate_number in re.findall(
                 r"https?://api\.([^/\s\"'<>]+)/repos/([^/\s\"'<>]+)/([^/\s\"'<>]+)"
                 r"/(pulls|issues)/(\d+)(?=$|[/?#\s\"'<>])",
                 text,
                 flags=re.I,
             )
-            if resource.lower() == expected_api_resource
+            if (
+                resource.lower() == expected_api_resource
+                and url_host.lower() == host.lower()
+                and (owner.lower(), name.lower()) == (expected_owner, expected_name)
+            )
         }
         if len(api_urls) == 1:
-            url_host, owner, name, candidate_number = next(iter(api_urls))
-            if url_host == host.lower() and (owner, name) == (
-                expected_owner,
-                expected_name,
-            ):
-                number = candidate_number
+            number = next(iter(api_urls))
         else:
             numbers = set(re.findall(r'"number"\s*:\s*(\d+)', text))
             if len(numbers) == 1:
@@ -4641,8 +4643,18 @@ def _pending_for_session(
     ).fetchall()
 
 
+_OUTPUT_PAYLOAD_KEYS = {"stdout", "stderr", "output", "text", "body", "content"}
+_ZERO_EXIT_LINE_RE = re.compile(
+    r"(?im)^(?:process\s+)?(?:exited with code|exit code|exit_code)[=: ]+0\s*$"
+)
+_NONZERO_EXIT_LINE_RE = re.compile(
+    r"(?im)^(?:process\s+)?(?:exited with code|exit code|exit_code)[=: ]+[1-9]\d*\s*$"
+)
+
+
 def _structured_failure(value: Any) -> bool:
     if isinstance(value, dict):
+        has_zero_exit = False
         for key, item in value.items():
             normalized = key.replace("-", "_").lower()
             if normalized in {"interrupted", "is_interrupt", "iserror", "is_error"}:
@@ -4652,10 +4664,12 @@ def _structured_failure(value: Any) -> bool:
                 return True
             elif normalized in {"exit_code", "exitcode"} and item is not None:
                 try:
-                    if int(item) != 0:
-                        return True
+                    code = int(item)
                 except (TypeError, ValueError):
                     return True
+                if code != 0:
+                    return True
+                has_zero_exit = True
             elif normalized == "status" and str(item).lower() in {
                 "cancelled",
                 "error",
@@ -4666,19 +4680,23 @@ def _structured_failure(value: Any) -> bool:
                 return True
             elif normalized == "error" and bool(item):
                 return True
+        for key, item in value.items():
+            normalized = key.replace("-", "_").lower()
+            if has_zero_exit and normalized in _OUTPUT_PAYLOAD_KEYS and isinstance(item, str):
+                continue
             if _structured_failure(item):
                 return True
         return False
     if isinstance(value, list):
         return any(_structured_failure(item) for item in value)
     if isinstance(value, str):
-        return bool(
-            re.search(
-                r"(?im)^(?:process\s+)?(?:exited with code|exit code|exit_code)"
-                r"[=: ]+[1-9]\d*\s*$",
-                value.strip(),
-            )
-        )
+        stripped = value.strip()
+        if "\nOutput:\n" in stripped:
+            header, _ = stripped.split("\nOutput:\n", 1)
+            if _ZERO_EXIT_LINE_RE.search(header):
+                return False
+            return bool(_NONZERO_EXIT_LINE_RE.search(header))
+        return bool(_NONZERO_EXIT_LINE_RE.search(stripped))
     return False
 
 

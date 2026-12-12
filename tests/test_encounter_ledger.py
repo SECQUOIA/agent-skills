@@ -6555,6 +6555,90 @@ class HeredocAndQuoteFallbackTests(unittest.TestCase):
                     [(op.kind, op.workflow_label) for op in ops], expected
                 )
 
+    def test_enforce_readiness_head_method_zero_exit_stdout_and_pr_create_json(self):
+        # 1. Explicit HTTP HEAD is a read, not a write.
+        ops = ledger.classify_gh_operations(
+            "gh api -X HEAD repos/owner/repo/pulls/12", "/tmp"
+        )
+        self.assertEqual([(op.kind, op.workflow_label) for op in ops], [("read", "owner/repo#12")])
+
+        # 2. Zero-exit Codex response with "Exit code: 1" in stdout still satisfies preflight.
+        read = "gh pr view 12 --repo owner/repo --json state,body"
+        write = "gh pr comment 12 --repo owner/repo --body done"
+        for idx, response in enumerate((
+            {"exit_code": 0, "stdout": "Issue body snippet:\nExit code: 1\n"},
+            {"exitCode": 0, "output": "Process exited with code 2\n"},
+            "Chunk ID: abc\nProcess exited with code 0\nOutput:\nExit code: 1\n",
+        )):
+            with self.subTest(response=response):
+                state_dir = str(Path(self.state_dir) / f"zero-exit-stdout-{idx}")
+                ledger.run_hook(
+                    hook_payload("PostToolUse", read, response),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=state_dir,
+                )
+                decision = ledger.run_hook(
+                    hook_payload("PreToolUse", write),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=state_dir,
+                )
+                self.assertIsNone(decision)
+
+        # 3. POST /pulls JSON containing both /pull/42 and /issues/42 resolves to pull #42.
+        state_dir = str(Path(self.state_dir) / "pr-create-dual-url")
+        listing = "gh pr list --repo owner/repo --json number"
+        create = (
+            "gh api repos/owner/repo/pulls -X POST -f title=Fix "
+            "-f head=feat -f base=main"
+        )
+        readback = "gh pr view 42 --repo owner/repo --json number,state"
+        pr_json = json.dumps({
+            "html_url": "https://github.com/owner/repo/pull/42",
+            "issue_url": "https://api.github.com/repos/owner/repo/issues/42",
+            "body": "Fixes https://github.com/owner/repo/issues/19",
+            "number": 42,
+        })
+        ledger.run_hook(
+            hook_payload("PostToolUse", listing, {"exit_code": 0}),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=state_dir,
+        )
+        self.assertIsNone(
+            ledger.run_hook(
+                hook_payload("PreToolUse", create, tool_use_id="call-create-1"),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=state_dir,
+            )
+        )
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                create,
+                {"exit_code": 0, "stdout": pr_json},
+                tool_use_id="call-create-1",
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=state_dir,
+        )
+        ledger.run_hook(
+            hook_payload("PostToolUse", readback, {"exit_code": 0}),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=state_dir,
+        )
+        stop_result = ledger.run_hook(
+            hook_payload("Stop"),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=state_dir,
+        )
+        self.assertEqual(stop_result, {})
+
 
 if __name__ == "__main__":
     unittest.main()
