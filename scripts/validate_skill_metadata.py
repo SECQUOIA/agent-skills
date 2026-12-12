@@ -5,7 +5,8 @@ Run from any directory: python scripts/validate_skill_metadata.py [skills-root].
 Install validation dependencies with python -m pip install -r requirements-dev.txt.
 Only immediate public skill directories are inspected; skills-local is never read.
 Link checks cover inline links, images, and reference definitions outside code and
-HTML comments. They verify local files, not Markdown heading anchors or web URLs.
+HTML comments. This repository also checks links to its Markdown ATX headings.
+Other roots opt in with --check-anchors. Web URLs are not fetched.
 """
 
 from __future__ import annotations
@@ -158,7 +159,7 @@ def validate_sidecar(path: Path, text: str, errors: list[str]) -> None:
             errors.append(f"{path}: allow_implicit_invocation must be a boolean")
 
 
-def prose(text: str) -> str:
+def prose(text: str, *, keep_code_text: bool = False) -> str:
     """Remove comments and code examples before extracting document links."""
     lines = []
     fence = None
@@ -174,7 +175,29 @@ def prose(text: str) -> str:
             lines.append(line)
     # Match code spans before HTML comments within them. Removing the comment
     # first would manufacture adjacent backticks and swallow intervening prose.
-    return re.sub(r"(`+)([^`]|(?!\1)`)*?\1|<!--[\s\S]*?-->", "", "\n".join(lines))
+    def replace(match):
+        if keep_code_text and match[1]:
+            return match[0]
+        return ""
+
+    return re.sub(r"(`+)([^`]|(?!\1)`)*?\1|<!--[\s\S]*?-->", replace, "\n".join(lines))
+
+
+def heading_anchors(text: str) -> set[str]:
+    """Handle the repository's # headings, inline code and duplicate suffixes."""
+    visible = prose(FRONTMATTER.sub("", text, count=1), keep_code_text=True)
+    anchors = set()
+    for heading in re.findall(r"^ {0,3}#{1,6}[ \t]+(.+)$", visible, re.M):
+        heading = re.sub(r"[ \t]+#+[ \t]*$", "", heading)
+        heading = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", heading)
+        base = re.sub(r"[^\w -]", "", heading.strip().lower()).replace(" ", "-")
+        slug = base
+        number = 0
+        while slug in anchors:
+            number += 1
+            slug = f"{base}-{number}"
+        anchors.add(slug)
+    return anchors
 
 
 def link_destinations(text: str):
@@ -184,7 +207,8 @@ def link_destinations(text: str):
             yield match[1] if match[1] is not None else match[2]
 
 
-def validate_links(path: Path, text: str, root: Path, errors: list[str]) -> None:
+def validate_links(path: Path, text: str, root: Path, errors: list[str],
+                   anchors: dict[Path, set[str]] | None = None) -> None:
     for destination in link_destinations(text):
         destination = re.sub(r"\\([\\() ])", r"\1", destination)
         try:
@@ -192,17 +216,24 @@ def validate_links(path: Path, text: str, root: Path, errors: list[str]) -> None
         except ValueError:
             errors.append(f"{path}: malformed link: {destination}")
             continue
-        if parsed.scheme or parsed.netloc or not parsed.path:
+        if parsed.scheme or parsed.netloc:
             continue
-        target = (path.parent / unquote(parsed.path)).resolve()
+        target = (path.parent / unquote(parsed.path)).resolve() if parsed.path else path.resolve()
         if not target.is_relative_to(root):
             errors.append(f"{path}: local link leaves public skills: {destination}")
         elif not target.exists():
             errors.append(f"{path}: missing local link target: {destination}")
+        elif anchors is not None and parsed.fragment and target.suffix.lower() == ".md" and target.is_file():
+            if target not in anchors:
+                anchors[target] = heading_anchors(target.read_text(encoding="utf-8"))
+            if unquote(parsed.fragment) not in anchors[target]:
+                errors.append(f"{path}: missing Markdown heading: {destination}")
 
 
-def validate(root: Path, *, require_repo_identity: bool | None = None) -> list[str]:
+def validate(root: Path, *, require_repo_identity: bool | None = None,
+             check_anchors: bool = False) -> list[str]:
     root = root.resolve()
+    anchors = {} if check_anchors or root == REPO_SKILLS_ROOT.resolve() else None
     if require_repo_identity is None:
         require_repo_identity = root == REPO_SKILLS_ROOT.resolve()
     errors = []
@@ -225,7 +256,7 @@ def validate(root: Path, *, require_repo_identity: bool | None = None) -> list[s
                     errors,
                     require_repo_identity=require_repo_identity,
                 )
-            validate_links(path, text, root, errors)
+            validate_links(path, text, root, errors, anchors)
         sidecar = entry.parent / "agents/openai.yaml"
         if sidecar.is_file():
             if not sidecar.resolve().is_relative_to(root):
@@ -239,6 +270,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("skills_root", nargs="?", type=Path,
                         default=REPO_SKILLS_ROOT)
+    parser.add_argument("--check-anchors", action="store_true",
+                        help="also check local Markdown heading fragments in other skill trees")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--require-repo-identity",
@@ -254,7 +287,8 @@ def main() -> int:
         help="Validate generic skill frontmatter without repository-specific author/license rules.",
     )
     args = parser.parse_args()
-    errors = validate(args.skills_root, require_repo_identity=args.require_repo_identity)
+    errors = validate(args.skills_root, require_repo_identity=args.require_repo_identity,
+                      check_anchors=args.check_anchors)
     if errors:
         print("\n".join(errors))
         return 1
