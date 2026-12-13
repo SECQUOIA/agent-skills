@@ -68,6 +68,7 @@ To correct a pattern, decide what the sentence was meant to tell the reader, and
 - Em dashes.
 - Text about the text. The paper comments on how it was written, revised, or checked, describes what changed since an earlier draft, or addresses the authors, a referee, or a chat user.
 - Words that indicate project history. Examples are "historical", "updated", "now", "rerun", "fixed", "earlier version", "frozen", "ongoing", "so far", "snapshot", and "will be released". Check each one. Most of them belong to a description of the project, and the reader does not need it; write the paper as of its publication.
+- Revision-loop caveat accretion. Repeated agent review rounds tend to inject defensive disclaimers, repository paths, worker shard counts, and developer bug notes into every section. Keep only boundary conditions that change what a result means, state each one once in positive form, and remove execution plumbing from the paper.
 
 ### Tendencies of each model family
 
