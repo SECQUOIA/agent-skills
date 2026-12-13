@@ -125,7 +125,7 @@ Descriptive words about the method and the work are claims as well. Modifiers su
 
 ### Numbers
 
-Trace every reported number to its data or to its source. Recompute derived quantities such as percentages and speedups. The same quantity must have the same value in the abstract, the text, the tables, and the captions, apart from rounding.
+Trace every reported number to its data or to its source. If a source disagrees with a result the author asked to preserve, retain the reported value and flag the discrepancy separately for the author. Distinguish a feasible incumbent at a time limit from a proven optimum. Recompute derived quantities such as percentages and speedups. The same quantity must have the same value in the abstract, the text, the tables, and the captions, apart from rounding.
 
 Put in a sentence only the numbers that the reader needs in order to accept its claim, normally one or two. The other numbers belong in a table, and the text says what the table shows rather than reading it out. Do not repeat a count, a limit, or a setting each time its subject returns.
 

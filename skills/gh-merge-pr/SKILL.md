@@ -8,7 +8,7 @@ metadata:
 
 # GitHub Merge PR
 
-Land the requested PR only after verifying its live gates. Read [shared conventions](../gh-workflow-conventions/SKILL.md); use `gh` for GitHub interactions. A direct merge request or `$gh-merge-pr` invocation authorizes the merge and safe procedural closeout below. It does not authorize rewriting history, changing repository settings, overriding unfixed feedback, or clearing another reviewer's decision.
+Land the requested PR only after verifying its live gates. Read [shared conventions](../gh-workflow-conventions/SKILL.md) for GitHub access. A direct merge request or `$gh-merge-pr` invocation authorizes the merge and safe procedural closeout below. It does not authorize rewriting history, changing repository settings, overriding unfixed feedback, or clearing another reviewer's decision.
 
 ## Establish readiness
 

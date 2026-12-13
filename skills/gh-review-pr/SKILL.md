@@ -8,7 +8,7 @@ metadata:
 
 # GitHub Maintainer PR Review
 
-Review changes introduced by the PR and post one atomic verdict. Read [shared conventions](../gh-workflow-conventions/SKILL.md); use `gh` for GitHub interactions. Full invocation authorizes the review, not source fixes, merges, or unrelated settings changes. A user limitation such as “report only,” “no tests,” or “do not post” takes precedence.
+Review changes introduced by the PR and post one atomic verdict. Read [shared conventions](../gh-workflow-conventions/SKILL.md) for GitHub access. Full invocation authorizes the review, not source fixes, merges, or unrelated settings changes. A user limitation such as “report only,” “no tests,” or “do not post” takes precedence.
 
 ## Establish the reviewed change
 

@@ -16,7 +16,9 @@ Use when running in Codex, Claude Code, or Antigravity and the user wants multi-
 
 ## Backend B: T3 Code (`delegate_task`)
 
-Use when running inside a T3 Code thread where the `t3-code` MCP orchestration tools (`delegate_task`) are available (adapted from `t3-council` in [sergey-gusev94/skills](https://github.com/sergey-gusev94/skills)). If `delegate_task` is unavailable in the active session, fall back to Backend A or Backend C if appropriate, or report the unavailable backend and stop when T3 Code was specifically required.
+Use when running inside a T3 Code thread where the `t3-code` MCP orchestration tools (`delegate_task`) are available (adapted from `t3-council` in [sergey-gusev94/skills](https://github.com/sergey-gusev94/skills)). If T3 cannot dispatch a requested provider, report the gap. Use another backend only when the host permits it and the user has authorized the switch.
+
+Confirm the effective tool restrictions for each adviser and synthesizer. A review role, a separate checkout or an approval prompt alone does not enforce read-only access. When enforced access is required and unavailable, skip that provider and report the gap. Honor T3 provider selection and dispatch rules. If T3 alone was requested, do not switch backends.
 
 1. **Confirm live provider model IDs** against T3 Code's configured providers and [runtime settings](../../gh-workflow-conventions/references/runtime-settings.md) (candidate multi-model roster: Claude Opus + Fable under `claudeAgent`, OpenAI Sol + Astra under `codex`, and Gemini Neon under `antigravity`). Check billing authorization before selecting separately billed tiers such as Fable.
 2. **Dispatch independent advisers in parallel** using `delegate_task` with `mode: async`, a fresh `clientRequestId` per adviser, explicit read-only provider options whenever exposed, and the identical neutral brief:
