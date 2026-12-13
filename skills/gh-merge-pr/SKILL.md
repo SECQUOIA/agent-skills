@@ -42,4 +42,4 @@ Read [post-merge follow-through](references/post-merge.md) when there are base w
 
 Verify closure of original trackers and follow-up issues under [post-merge follow-through](references/post-merge.md). Manual closure needs merge-as-completion authorization or established issue-series policy, and fulfilled criteria or an explicit maintainer-approved deferral. Report incomplete work and its closure path; do not claim live validation that has not occurred.
 
-Return PR link, merge commit, the head and gates verified before merge, post-merge check state, issue actions, and remaining obligations. Include next issue only when requested, and artifact/local-checkout provenance when material. Never equate a successful merge with completed deployment or cleared security alerts without checking those outcomes.
+Return PR link, merge commit, the head and gates verified before merge, post-merge check state, issue actions, and remaining obligations. Include next issue only when requested, and artifact/local-checkout provenance when material. Verify deployment and security alert outcomes independently before reporting either as complete.
