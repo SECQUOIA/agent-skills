@@ -189,6 +189,15 @@ retired owned copy outside discovery; a missing source cannot establish whether
 the copy contains local edits. Entries belonging to another clone remain untouched.
 Installation checks current-source conflicts before pruning retired entries.
 
+Run `python3 -B scripts/manage_installation.py status --json` with the installation's
+discovery options to check links, owned copy contents and executable permissions.
+`current` describes installed skills. `hook_parity` separately reports whether
+configured handlers cover each client's expected events and matchers. These files
+cannot establish trust, setting overrides in other scopes or live execution.
+For a live check, run a scoped `gh pr view` in the client and inspect the matching
+session's `hook_activity` before the turn ends. Normal stop processing can remove
+those rows. No test comment is needed.
+
 ## Optional encounter hooks
 
 Hooks are a per-machine opt-in, separate from installing skills. Use `--hooks`

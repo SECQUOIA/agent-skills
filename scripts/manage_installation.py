@@ -198,7 +198,7 @@ def prune_bytecode(root: Path) -> None:
 
 
 def fingerprint(path: Path) -> str:
-    """Compare copy contents, excluding installer bookkeeping and Python caches."""
+    """Compare content and file executability, excluding bookkeeping and caches."""
     digest = hashlib.sha256()
     for item in sorted(path.rglob("*")):
         relative = item.relative_to(path)
@@ -211,7 +211,7 @@ def fingerprint(path: Path) -> str:
         if item.is_symlink():
             digest.update(b"link:" + os.readlink(item).encode())
         elif item.is_file():
-            digest.update(b"file:" + item.read_bytes())
+            digest.update(b"file:" + bytes([item.stat().st_mode & 0o111]) + item.read_bytes())
         elif item.is_dir():
             digest.update(b"directory")
         else:
@@ -386,7 +386,7 @@ def run_hooks(
 
 
 class HookConfigState(NamedTuple):
-    status: str  # "configured", "absent", "disabled", "foreign", "malformed_handler", "invalid"
+    status: str  # configured, incomplete, absent, disabled, foreign, malformed_handler, invalid
     mode: str | None = None
     detail: str | None = None
     owned_modes: tuple[str, ...] = ()
@@ -450,6 +450,40 @@ def _classify_handler_command(
     return ("owned", mode)
 
 
+def expected_matchers(agent: str) -> dict[str, str | None]:
+    """Mirror the events installed by the encounter runner for each client."""
+    if agent == "antigravity":
+        return {"PreToolUse": "run_command", "PostToolUse": "run_command",
+                "SessionStart": None, "Stop": None}
+    shell = "Bash" if agent == "claude" else "^Bash$"
+    events = {
+        "PreToolUse": shell, "PostToolUse": shell, "Stop": None,
+        "SessionStart": "startup|resume|clear", "UserPromptSubmit": None,
+    }
+    if agent == "claude":
+        events.update(PostToolUseFailure=shell, SessionStart="startup|resume|clear|fork",
+                      SubagentStop=None, StopFailure=None, SessionEnd=None)
+    return events
+
+
+def matches_handler(command: str, agent: str, event: str) -> bool:
+    tokens = shlex.split(command)
+    if not tokens or not shutil.which(tokens[0]):
+        return False
+
+    def values(flag: str) -> list[str]:
+        return [tokens[i + 1] if token == flag and i + 1 < len(tokens)
+                else token.partition("=")[2]
+                for i, token in enumerate(tokens) if token == flag or token.startswith(flag + "=")]
+
+    return (
+        values("--agent") == [agent]
+        and values("--event") == ([event] if agent == "antigravity" else [])
+        and values("--installation-id") == [HOOK_INSTALLATION_ID]
+        and values("--mode") in (["audit"], ["enforce"])
+    )
+
+
 def inspect_hook_config(
     path: Path,
     *,
@@ -482,57 +516,47 @@ def inspect_hook_config(
     foreign_modes: set[str] = set()
     malformed_cmd = False
 
+    agent = "antigravity" if antigravity else ("claude" if path.name == "settings.json" else "codex")
+    expected = expected_matchers(agent)
+    coverage: dict[str, int] = {}
+    disabled_all = document.get("disableAllHooks") is True
     if antigravity:
-        for spec in document.values():
-            if not isinstance(spec, dict):
-                continue
-            is_disabled = spec.get("enabled") is False
-            for items in spec.values():
-                if not isinstance(items, list):
-                    continue
-                for item in items:
-                    if not isinstance(item, dict):
-                        continue
-                    handlers = item.get("hooks") if isinstance(item.get("hooks"), list) else [item]
-                    for handler in handlers:
-                        if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                            kind, mode = _classify_handler_command(
-                                handler["command"], allowed_scripts
-                            )
-                            if kind == "owned" and mode:
-                                if is_disabled:
-                                    disabled_modes.add(mode)
-                                else:
-                                    owned_modes.add(mode)
-                            elif kind == "foreign" and mode:
-                                if is_disabled:
-                                    disabled_modes.add(mode)
-                                else:
-                                    foreign_modes.add(mode)
-                            elif kind == "malformed":
-                                malformed_cmd = True
+        specs = [spec for spec in document.values() if isinstance(spec, dict)]
     else:
-        if "hooks" in document and not isinstance(document["hooks"], dict):
+        hooks = document.get("hooks", {})
+        if not isinstance(hooks, dict):
             return HookConfigState("invalid", detail="'hooks' field must be a JSON object")
-        hooks = document.get("hooks")
-        if isinstance(hooks, dict):
-            for groups in hooks.values():
-                if not isinstance(groups, list):
+        specs = [hooks]
+    for spec in specs:
+        for event, groups in spec.items():
+            if not isinstance(groups, list):
+                continue
+            for group in groups:
+                if not isinstance(group, dict):
                     continue
-                for group in groups:
-                    if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                handlers = group.get("hooks", [group] if antigravity else [])
+                if not isinstance(handlers, list):
+                    continue
+                for handler in handlers:
+                    if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
                         continue
-                    for handler in group["hooks"]:
-                        if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                            kind, mode = _classify_handler_command(
-                                handler["command"], allowed_scripts
-                            )
-                            if kind == "owned" and mode:
-                                owned_modes.add(mode)
-                            elif kind == "foreign" and mode:
-                                foreign_modes.add(mode)
-                            elif kind == "malformed":
+                    command = handler["command"]
+                    kind, mode = _classify_handler_command(command, allowed_scripts)
+                    if kind == "malformed":
+                        malformed_cmd = True
+                    elif kind in {"owned", "foreign"} and mode:
+                        if disabled_all or any(x.get("enabled") is False for x in (spec, group, handler)):
+                            disabled_modes.add(mode)
+                        elif kind == "foreign":
+                            foreign_modes.add(mode)
+                        else:
+                            owned_modes.add(mode)
+                            if (event not in expected or group.get("matcher") != expected[event]
+                                    or handler.get("type") != "command"
+                                    or not matches_handler(command, agent, event)):
                                 malformed_cmd = True
+                            else:
+                                coverage[event] = coverage.get(event, 0) + 1
 
     owned_tuple = tuple(sorted(owned_modes))
     foreign_tuple = tuple(sorted(foreign_modes))
@@ -540,6 +564,12 @@ def inspect_hook_config(
 
     if owned_tuple:
         details: list[str] = []
+        missing = sorted(expected.keys() - coverage.keys())
+        duplicates = sorted(name for name, count in coverage.items() if count > 1)
+        if missing:
+            details.append("missing or mismatched events: " + ", ".join(missing))
+        if duplicates:
+            details.append("duplicate handlers: " + ", ".join(duplicates))
         if foreign_tuple:
             details.append(
                 f"also has other-checkout/missing-runner handler(s): {'/'.join(foreign_tuple)}"
@@ -547,7 +577,7 @@ def inspect_hook_config(
         if malformed_cmd:
             details.append("also has malformed SECQUOIA hook command")
         return HookConfigState(
-            "configured",
+            "incomplete" if missing or duplicates or malformed_cmd else "configured",
             mode="/".join(owned_tuple),
             detail="; ".join(details) if details else None,
             owned_modes=owned_tuple,
@@ -578,7 +608,7 @@ def inspect_hook_config(
         return HookConfigState(
             "disabled",
             mode="/".join(disabled_tuple),
-            detail="enabled: false",
+            detail="disableAllHooks: true" if disabled_all else "enabled: false",
             disabled_modes=disabled_tuple,
         )
     return HookConfigState("absent")
@@ -724,6 +754,8 @@ def report_hook_parity(
         if state.status != "invalid"
     ]
     for name, _, path, state in valid_clients:
+        if state.status == "disabled" and state.detail == "disableAllHooks: true":
+            print(f"Hook parity warning: {name} disables all hooks. Reinstalling preserves disableAllHooks.")
         if state.has_malformed_handler:
             print(
                 f"Hook parity warning: malformed SECQUOIA hook command in {name} ({path})."

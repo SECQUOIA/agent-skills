@@ -118,6 +118,57 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual(result["clients"]["Codex"]["skills"][self.source.name], "linked")
         self.assertEqual(before, {path: path.read_bytes() for path in self.home.rglob("*.json")})
 
+    def test_status_requires_complete_enabled_client_events_and_matching_commands(self):
+        self.antigravity.mkdir(parents=True)
+        self.run_script("install", "--hooks=enforce")
+        self.assertEqual(self.status()["hook_parity"], "uniform")
+        for client, path in (
+            ("Codex", self.home / ".codex/hooks.json"),
+            ("Claude", self.home / ".claude/settings.json"),
+            ("Antigravity", self.antigravity.parent / "hooks.json"),
+        ):
+            original = path.read_text()
+            for change in ("stop-only", "matcher", "duplicate", "agent", "disabled"):
+                with self.subTest(client=client, change=change):
+                    doc = json.loads(original)
+                    key = "secquoia-hooks" if client == "Antigravity" else "hooks"
+                    groups = doc[key]
+                    group = groups["PreToolUse"][0]
+                    if change == "stop-only":
+                        doc[key] = {"Stop": groups["Stop"]}
+                    elif change == "matcher":
+                        group["matcher"] = "Write"
+                    elif change == "duplicate":
+                        groups["PreToolUse"].append(group)
+                    elif change == "agent":
+                        handler = group["hooks"][0]
+                        handler["command"] = handler["command"].replace("--agent ", "--agent other-")
+                    elif client == "Antigravity":
+                        groups["enabled"] = False
+                    else:
+                        doc["disableAllHooks"] = True
+                    path.write_text(json.dumps(doc))
+                    report = self.status()
+                    self.assertTrue(report["current"])
+                    self.assertEqual(report["hook_parity"], "inspect")
+                    hooks = report["clients"][client]["hooks"]
+                    self.assertEqual(hooks["status"], "disabled" if change == "disabled" else "incomplete")
+                    self.assertEqual(json.loads(path.read_text()), doc)
+            path.write_text(original)
+
+    def test_reinstall_repairs_lost_executable_permission_in_owned_copy(self):
+        tool = self.source / "cli"
+        tool.write_text("#!/bin/sh\n")
+        tool.chmod(0o755)
+        self.run_script("install", "--copy")
+        copied = self.claude / self.source.name / "cli"
+        copied.chmod(0o644)
+        report = self.status(expected=1)
+        self.assertEqual(report["clients"]["Claude"]["skills"][self.source.name], "changed_copy")
+        self.run_script("install", "--copy")
+        self.assertTrue(copied.stat().st_mode & 0o100)
+        self.assertTrue(self.status()["current"])
+
     def test_status_distinguishes_copy_drift_foreign_and_retired_without_repair(self):
         custom = self.base / "custom root"
         flags = ("--codex-skills-dir", custom)

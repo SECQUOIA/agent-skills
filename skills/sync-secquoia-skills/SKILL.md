@@ -24,7 +24,9 @@ committing, or discarding it. Sync never pushes, reviews, or merges PRs.
 Record the pre-sync skill directory set and compare it with the resulting head.
 From the managed clone, run `python3 -B scripts/manage_installation.py status --json`
 before and after refresh with the installation's discovery options. Inspect each
-client's root, linked or copied entries, drift and hook modes. Exit 1 reports
+client's root, linked or copied entries, drift and hook modes. Check `hook_parity`
+separately from file currency. Report incomplete or disabled handlers and distinguish
+configuration from a verified live event. Exit 1 reports
 drift, including new or retired skills. Resolve inspection errors before choosing
 an installation target. Older clones without `status` need the same checks by hand.
 
