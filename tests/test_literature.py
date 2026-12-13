@@ -703,6 +703,24 @@ class LitTests(unittest.TestCase):
         self.assertEqual(lit.frontmatter(note)["status"], "unread")
         self.assertEqual(lit.frontmatter(note)["doi"], "10.2/two")
 
+    def test_git_ignore_checks_use_only_local_discovery_environment(self) -> None:
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        foreign = {"GIT_DIR": "unrelated", "GIT_INDEX_FILE": "other-index",
+                   "GIT_CONFIG_COUNT": "1", "UNRELATED_SETTING": "fixture"}
+        with mock.patch.dict(os.environ, foreign), mock.patch.object(
+            lit.subprocess, "run", wraps=subprocess.run
+        ) as commands, contextlib.redirect_stdout(io.StringIO()):
+            lit.ensure_git_ignored(self.kb, initialize=True)
+            self.assertTrue(commands.called)
+            for call in commands.call_args_list:
+                env = call.kwargs["env"]
+                self.assertFalse(set(env) & set(foreign))
+                self.assertEqual(env["LC_ALL"], "C")
+        with mock.patch.object(lit.subprocess, "run", side_effect=FileNotFoundError()):
+            with self.assertRaisesRegex(ValueError, "Git is required"):
+                lit.ensure_git_ignored(self.kb)
+            lit.ensure_git_ignored(self.root / "literature")
+
     def test_literal_ignore_paths_and_existing_kb_drift(self) -> None:
         repo = self.root / "repo"
         def git(*args):

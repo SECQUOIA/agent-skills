@@ -377,19 +377,27 @@ def ensure_git_ignored(kb: Path, *, initialize: bool = False) -> None:
     kb = kb.resolve()
     if (kb / ".git").exists():
         raise ValueError("knowledge base must not be a Git worktree")
-    env = {**os.environ, "LC_ALL": "C"}
-    # A parent Git hook can export paths for an unrelated checkout.
-    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
-        env.pop(key, None)
+    # Keep Git discovery and user configuration, excluding credentials and any
+    # parent hook's index, worktree or command-specific configuration.
+    settings = (
+        "PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    )
+    env = {key: os.environ[key] for key in settings if key in os.environ}
+    env["LC_ALL"] = "C"
 
     def git(directory: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(["git", "-C", str(directory), *args], env=env, capture_output=True)
 
-    repo = git(kb.parent, "rev-parse", "--show-toplevel")
+    enclosing_git = any((parent / ".git").exists() for parent in kb.parents)
+    try:
+        repo = git(kb.parent, "rev-parse", "--show-toplevel")
+    except FileNotFoundError:
+        if enclosing_git:
+            raise ValueError(f"Git is required to verify ignore rules for {kb}") from None
+        return
     if repo.returncode:
-        if b"not a git repository" in repo.stderr and not any(
-            (parent / ".git").exists() for parent in kb.parents
-        ):
+        if b"not a git repository" in repo.stderr and not enclosing_git:
             return
         raise ValueError(f"cannot identify enclosing worktree for {kb}")
     root = Path(os.fsdecode(repo.stdout.removesuffix(b"\n"))).resolve()
