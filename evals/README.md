@@ -47,7 +47,7 @@ rubric labels, and the former action-ID menu. Responses propose steps in their o
 words. Facts needed to decide an outcome must still appear in observations; this
 reduces the earlier cues without pretending to eliminate all benchmark cues.
 
-The 74 cases cover all callable workflow roles, plus a general-question negative
+The cases cover all callable workflow roles, plus a general-question negative
 control. They include submission lease races, replay no-ops and existing-head
 markers; merge review and head gates; triage scope; delegation and publication
 boundaries; repository authorization; release tag, propagation, and exact-commit
@@ -80,6 +80,8 @@ conflicting manuscript results, private literature, pinned or misattributed
 releases, native GitHub readback and incomplete hook setups. Cases c071–c074
 cover restricted intermediate commits, base drift and unrelated issue closures,
 resolved threads with unfixed defects and mixed-case Pages links.
+Cases c075 and c076 cover manuscript structure, figure and table overlap,
+back-matter citations and removal of private review comments before submission.
 
 Unit tests pass the saved c058, c060 and c064 inputs through the corresponding
 helpers. The c058 test adds a failing final page. The decision runner still
