@@ -56,6 +56,7 @@ def hook_payload(event: str, command: str = "", response=None, **extra):
 class EncounterLedgerTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
         self.state_dir = self.temporary.name
 
     def tearDown(self):
@@ -1411,10 +1412,11 @@ class EncounterLedgerTests(unittest.TestCase):
         self.assertNotEqual(other_job.workflow_key, job_rerun.workflow_key)
         self.assertEqual(run_jobs_query.workflow_key, run_view.workflow_key)
 
-        # Other job or run list must not preflight a targeted job rerun.
+        # Neither another job nor an arbitrary run identifies the targeted job.
         reject_state = str(Path(self.state_dir) / "job-rerun-reject")
         for non_matching_read in (
             "gh run list --repo owner/repo",
+            "gh run view 100 --repo owner/repo",
             "gh run view --repo owner/repo --job 201",
         ):
             ledger.run_hook(
@@ -1433,8 +1435,7 @@ class EncounterLedgerTests(unittest.TestCase):
             denied["hookSpecificOutput"]["permissionDecision"], "deny"
         )
 
-        # Prescribed workflow: inspect run or job logs, rerun --job <id>, then
-        # read back latest jobs on the run (`jobs?filter=latest`) or the job.
+        # Inspect and read back the exact job. A run-level refresh alone is insufficient.
         pass_state = str(Path(self.state_dir) / "job-rerun-pass")
         for command in (
             "gh api repos/owner/repo/actions/jobs/200/logs",
@@ -1456,6 +1457,14 @@ class EncounterLedgerTests(unittest.TestCase):
                 mode="enforce",
                 explicit_state_dir=pass_state,
             )
+        with ledger.connect_database(pass_state) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT count(*) FROM hook_activity WHERE pending_write = 1"
+            ).fetchone()[0], 1)
+        ledger.run_hook(
+            hook_payload("PostToolUse", "gh api repos/owner/repo/actions/jobs/200", {"exit_code": 0}),
+            agent="codex", mode="enforce", explicit_state_dir=pass_state,
+        )
         self.assertEqual(
             ledger.run_hook(
                 hook_payload("Stop"),
@@ -2145,6 +2154,51 @@ class EncounterLedgerTests(unittest.TestCase):
             connection.close()
         return row["outcome"] if row else None
 
+    def test_only_completed_reads_with_actual_output_can_supply_evidence(self):
+        read = "gh pr view 11 --repo owner/repo --json state"
+        write = "gh pr comment 11 --repo owner/repo --body ok"
+        endpoint = "repos/owner/repo/pulls/11"
+        for index, (client, command, result) in enumerate([
+            ("codex", f"gh api -X HEAD {endpoint}", {"exit_code": 0}),
+            ("codex", f"gh api {endpoint} --method=head", {"exit_code": 0}),
+            ("codex", f"gh api {endpoint} --silent", {"exit_code": 0}),
+            ("codex", read, {"session_id": 1234, "exit_code": None}),
+            ("codex", read, {"session_id": 1234, "output": ""}),
+            ("codex", read, "Process running with session ID 1234\nOutput:\n"),
+            ("claude", read, {"exitCode": 1, "interrupted": False}),
+        ]):
+            with self.subTest(client=client, command=command, result=result):
+                state = str(Path(self.state_dir) / str(index))
+                ledger.run_hook(hook_payload("PostToolUse", command, result), agent=client,
+                                mode="enforce", explicit_state_dir=state)
+                decision = ledger.run_hook(hook_payload("PreToolUse", write), agent=client,
+                                           mode="enforce", explicit_state_dir=state)
+                self.assertEqual(decision["hookSpecificOutput"]["permissionDecision"], "deny")
+        self._run_codex("PostToolUse", read, {"exit_code": 0})
+        self.assertIsNone(self._run_codex("PreToolUse", write))
+        self._run_codex("PostToolUse", write, {"exit_code": 0})
+        self._run_codex("PostToolUse", f"gh api -XHEAD {endpoint}", {"exit_code": 0})
+        self.assertIn("systemMessage", self._run_codex("Stop"))
+
+    def test_compound_and_replayed_alias_writes_and_inexact_readback(self):
+        def hook(event, command="", result=None):
+            return ledger.run_hook(hook_payload(event, command, result), agent="codex",
+                                   mode="enforce", explicit_state_dir=self.state_dir)
+        ok = {"exit_code": 0}
+        read = "gh pr view 11 --repo owner/repo --json state"
+        write = "gh api repos/owner/repo/issues/11/comments -f body=ok"
+        hook("PostToolUse", read, ok)
+        denied = hook("PreToolUse", f"{write} && {write}")
+        self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIsNone(hook("PreToolUse", write))
+        hook("PostToolUse", write, {"exit_code": 0, "stdout": '{"id":812}'})
+        self.assertIsNotNone(hook("PreToolUse", write))
+        hook("PostToolUse", read.replace("state", "number"), ok)
+        self.assertIsNotNone(hook("PreToolUse", write))
+        self.assertEqual(hook("Stop")["decision"], "block")
+        hook("PostToolUse", "gh api repos/owner/repo/issues/comments/812", ok)
+        self.assertEqual(hook("Stop"), {})
+
     def test_created_comment_id_credits_its_prescribed_readback(self):
         # The conventions prescribe re-reading a new discussion comment through
         # issues/comments/{id} and a new review reply through pulls/comments/{id};
@@ -2163,6 +2217,11 @@ class EncounterLedgerTests(unittest.TestCase):
                 '{"id":888,"node_id":"PRRC_x","html_url":"https://github.com/owner/'
                 'repo/pull/11#discussion_r888","user":{"login":"me","id":1}}\n',
                 "gh api repos/owner/repo/pulls/comments/888 --jq .body",
+            ),
+            (
+                "gh api repos/owner/repo/issues/11/comments --method POST -F body=@summary.md",
+                '{"user":{"id":1},"body":"See #issuecomment-777","id":558}',
+                "gh api repos/owner/repo/issues/comments/558",
             ),
             (
                 "gh pr comment 11 --repo owner/repo --body done",
@@ -4480,18 +4539,18 @@ class EncounterLedgerTests(unittest.TestCase):
 
         # One concrete run readback clears at most one pending workflow dispatch.
         two_state = str(Path(self.state_dir) / "wf-dispatch-two-pending")
-        ledger.run_hook(
-            hook_payload(
-                "PostToolUse",
-                "gh workflow list --repo owner/repo",
-                {"exit_code": 0},
-            ),
-            agent="codex",
-            mode="enforce",
-            explicit_state_dir=two_state,
-        )
         for wf in ("tests.yml", "docs.yml"):
             cmd = f"gh workflow run {wf} --repo owner/repo --ref main"
+            if wf == "docs.yml":
+                stale = ledger.run_hook(
+                    hook_payload("PreToolUse", cmd), agent="codex", mode="enforce",
+                    explicit_state_dir=two_state,
+                )
+                self.assertEqual(stale["hookSpecificOutput"]["permissionDecision"], "deny")
+            ledger.run_hook(
+                hook_payload("PostToolUse", "gh workflow list --repo owner/repo", {"exit_code": 0}),
+                agent="codex", mode="enforce", explicit_state_dir=two_state,
+            )
             self.assertIsNone(
                 ledger.run_hook(
                     hook_payload("PreToolUse", cmd),

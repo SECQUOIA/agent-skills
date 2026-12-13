@@ -3937,6 +3937,10 @@ def classify_gh_operations(command: str, cwd: str) -> list[GhOperation]:
                     kind == "read"
                     and read_eligible
                     and explicit_scope
+                    and not (group == "api" and (
+                        any(value.upper() == "HEAD" for value in _flag_values(tokens, "--method", "-X"))
+                        or "--silent" in tokens or "--silent=true" in tokens
+                    ))
                     and not dynamic_scope
                     and _target_resolution(f"{repo_key}:{target}", label)
                     == "tracked_target"
@@ -4042,7 +4046,7 @@ def _created_comment_readback_keys(
     The prescribed readback of a new comment is the endpoint of the comment itself
     (issues/comments/{id} or pulls/comments/{id}), which carries no issue or
     pull number, so it can only be matched to the pending write through the
-    id the write returned. Prefer the html_url anchor, then the first top-level
+    id the write returned. Check the html_url anchor and the top-level
     "id" field, then a bare integer (such as --jq .id output). Ambiguous
     responses yield nothing rather than a guess.
 
@@ -4055,17 +4059,22 @@ def _created_comment_readback_keys(
     kind = operation.created_comment_kind
     if kind:
         text = _bounded_tool_response_text(payload).replace("\\/", "/")
-        anchors = set(_COMMENT_ANCHORS[kind].findall(text))
-        if len(anchors) == 1:
-            comment_id = next(iter(anchors))
+        output = text.partition("\nOutput:\n")[2] or text
+        output = output.strip()
+        try:
+            document = json.loads(output)
+        except json.JSONDecodeError:
+            document = None
+        if isinstance(document, dict):
+            # Only top-level fields identify the newly created comment.
+            ids = {str(document["id"])} if str(document.get("id", "")).isdigit() else set()
+            for field in ("html_url", "url"):
+                ids.update(_COMMENT_ANCHORS[kind].findall(str(document.get(field, ""))))
+        elif output.isdigit():
+            ids = {output}
         else:
-            first_id = re.search(r'"id"\s*:\s*(\d+)', text)
-            if first_id:
-                comment_id = first_id.group(1)
-            elif re.fullmatch(r"\s*\d+\s*", text or " "):
-                comment_id = text.strip()
-            else:
-                comment_id = ""
+            ids = set(_COMMENT_ANCHORS[kind].findall(output))
+        comment_id = next(iter(ids)) if len(ids) == 1 else ""
         if comment_id:
             return f"{operation.repo_key}:{kind}-comment:id:{comment_id}"
         if agent == "antigravity" and payload.get("tool_response") is None:
@@ -4337,7 +4346,6 @@ def _created_target_from_response(
 _NUMBERED_TARGET_KEY = re.compile(
     r"^(?P<prefix>.*):(?P<kind>pull|issue|issue-or-pull):number:(?P<number>\d+)$"
 )
-_JOB_RUN_KEY = re.compile(r"^(?P<prefix>github:[^:]+:[^:]+):run:job:[0-9a-f]{20}$")
 _CONCRETE_RUN_KEY = re.compile(r"^(?P<prefix>github:[^:]+:[^:]+):run:[0-9a-f]{20}$")
 _CONCRETE_WORKFLOW_KEY = re.compile(
     r"^(?P<prefix>github:[^:]+:[^:]+):workflow:(?P<digest>[0-9a-f]{20})$"
@@ -4419,19 +4427,6 @@ def _preflight_seen(
             row = _activity(connection, session_id, turn_id, key)
             if row is not None and row["preflight_seen"]:
                 return True
-    job_match = _JOB_RUN_KEY.match(workflow_key)
-    if job_match is not None:
-        prefix = job_match.group("prefix")
-        rows = connection.execute(
-            """
-            SELECT workflow_key FROM hook_activity
-            WHERE session_id = ? AND turn_id = ? AND repo_key = ?
-              AND preflight_seen = 1
-            """,
-            (session_id, turn_id, prefix),
-        ).fetchall()
-        if any(_CONCRETE_RUN_KEY.match(str(row["workflow_key"])) for row in rows):
-            return True
     return False
 
 
@@ -4450,13 +4445,19 @@ def _activity(
     ).fetchone()
 
 
-def _invalidate_owner_repo_create_preflight(
+def _consume_preflight_aliases(
     connection: sqlite3.Connection,
     session_id: str,
     turn_id: str,
     operation: GhOperation,
 ) -> None:
-    keys_to_clear: list[str] = []
+    keys_to_clear = list(_equivalent_workflow_keys(operation.workflow_key))
+    workflow_match = _CONCRETE_WORKFLOW_KEY.match(operation.workflow_key)
+    if workflow_match:
+        prefix, digest = workflow_match.group("prefix", "digest")
+        keys_to_clear.append(f"{prefix}:workflow:list")
+        if operation.workflow_dispatch:
+            keys_to_clear.extend((f"{prefix}:workflow-runs:{digest}", f"{prefix}:run:list"))
     match = _EXACT_REPO_CREATE_KEY.match(operation.workflow_key)
     if match is not None:
         keys_to_clear.append(
@@ -4468,8 +4469,6 @@ def _invalidate_owner_repo_create_preflight(
     invitation_match = _CONCRETE_INVITATION_KEY.match(operation.workflow_key)
     if invitation_match is not None:
         keys_to_clear.append(f"{invitation_match.group('prefix')}:invitations:list")
-    if not keys_to_clear:
-        return
     now = isoformat(utc_now())
     for key in keys_to_clear:
         connection.execute(
@@ -4662,7 +4661,7 @@ def _structured_failure(value: Any) -> bool:
                     return True
             elif normalized in {"success", "ok"} and item is False:
                 return True
-            elif normalized in {"exit_code", "exitcode"} and item is not None:
+            elif normalized in {"exit_code", "exitcode"}:
                 try:
                     code = int(item)
                 except (TypeError, ValueError):
@@ -4676,6 +4675,9 @@ def _structured_failure(value: Any) -> bool:
                 "failed",
                 "failure",
                 "interrupted",
+                "running",
+                "in_progress",
+                "pending",
             }:
                 return True
             elif normalized == "error" and bool(item):
@@ -4691,6 +4693,9 @@ def _structured_failure(value: Any) -> bool:
         return any(_structured_failure(item) for item in value)
     if isinstance(value, str):
         stripped = value.strip()
+        header = stripped.partition("\nOutput:")[0]
+        if re.search(r"(?im)^Process running with session ID\b", header):
+            return True
         if "\nOutput:\n" in stripped:
             header, _ = stripped.split("\nOutput:\n", 1)
             if _ZERO_EXIT_LINE_RE.search(header):
@@ -4713,15 +4718,15 @@ def _successful_response(payload: dict[str, Any], agent: str) -> bool:
     response = payload.get("tool_response")
     if response is None:
         return False
-    if agent == "claude":
-        return not _structured_failure(
-            {
-                "interrupted": (
-                    response.get("interrupted") if isinstance(response, dict) else None
-                ),
-                "is_interrupt": payload.get("is_interrupt"),
-            }
-        )
+    if isinstance(response, dict):
+        if agent == "codex" and response.get("session_id") and not (
+            "exit_code" in response or "exitCode" in response
+        ):
+            return False
+        if agent == "claude":
+            # Native Bash reports success by event. Respect explicit failure
+            # metadata without interpreting user-controlled stdout as status.
+            response = {k: v for k, v in response.items() if k not in _OUTPUT_PAYLOAD_KEYS}
     top_level_outcome = {
         key: payload.get(key)
         for key in (
@@ -5200,10 +5205,18 @@ def _pre_tool_use(
             revision=revision,
         )
         turn_id = _turn_id(connection, payload, remember_tool=True)
+        # A later broad PR read cannot replace or overwrite an outstanding
+        # exact comment obligation, even via an equivalent REST target.
+        awaiting_comment = {
+            key
+            for row in _pending_for_turn(connection, session_id, turn_id)
+            if "-comment:id:" in str(row["readback_keys"] or "")
+            for key in _equivalent_workflow_keys(row["workflow_key"])
+        } if writes else set()
         violations = [
             op
             for op in writes
-            if not _preflight_seen(
+            if len(writes) > 1 or op.workflow_key in awaiting_comment or not _preflight_seen(
                 connection,
                 session_id,
                 turn_id,
@@ -5234,7 +5247,11 @@ def _pre_tool_use(
                 agent=agent,
                 outcome=outcome,
                 revision=revision,
-                detail="GitHub write attempted without a separate successful live-state read.",
+                detail=(
+                    "Multiple GitHub writes in one command." if len(writes) > 1
+                    else "Read back the pending comment first." if operation.workflow_key in awaiting_comment
+                    else "GitHub write attempted without a separate successful live-state read."
+                ),
                 **_payload_runtime(payload),
             )
         if not denied:
@@ -5263,7 +5280,7 @@ def _pre_tool_use(
                         ),
                     )
                 else:
-                    _invalidate_owner_repo_create_preflight(
+                    _consume_preflight_aliases(
                         connection, session_id, turn_id, operation
                     )
                     _upsert_activity(
@@ -5288,7 +5305,11 @@ def _pre_tool_use(
         for op in violations
         if _target_resolution(op.workflow_key, op.workflow_label) == "unresolved_target"
     ]
-    if len(unresolved) == len(violations):
+    if len(writes) > 1:
+        reason = "Run one GitHub mutation per command, with separate preflight and readback."
+    elif any(op.workflow_key in awaiting_comment for op in violations):
+        reason = f"Read back the pending comment by its returned ID before writing to {labels}."
+    elif len(unresolved) == len(violations):
         reason = (
             f"Cannot establish an exact GitHub target for {labels}; preflight "
             "verification is unsupported. Use a statically identified target. "
@@ -5375,7 +5396,7 @@ def _post_tool_use(
                         ),
                     )
                 else:
-                    _invalidate_owner_repo_create_preflight(
+                    _consume_preflight_aliases(
                         connection, session_id, turn_id, write
                     )
                     _upsert_activity(
@@ -5494,22 +5515,10 @@ def _post_tool_use(
         exact_matched_pending_indexes: set[int] = set()
         for pending_idx, pending in enumerate(pending_before):
             pending_key = str(pending["workflow_key"])
-            accepted_keys = set(_equivalent_workflow_keys(pending_key))
-            accepted_keys.update(str(pending["readback_keys"] or "").split())
-            job_match = _JOB_RUN_KEY.match(pending_key)
-            matching_read = next(
-                (
-                    read
-                    for read in reads
-                    if read.workflow_key in accepted_keys
-                    or (
-                        job_match is not None
-                        and read.repo_key == job_match.group("prefix")
-                        and _CONCRETE_RUN_KEY.match(read.workflow_key) is not None
-                    )
-                ),
-                None,
-            )
+            accepted_keys = set(str(pending["readback_keys"] or "").split())
+            if not any("-comment:id:" in key for key in accepted_keys):
+                accepted_keys.update(_equivalent_workflow_keys(pending_key))
+            matching_read = any(read.workflow_key in accepted_keys for read in reads)
             if matching_read:
                 exact_matched_pending_indexes.add(pending_idx)
                 _record_readback_cleared(pending)
@@ -5550,7 +5559,7 @@ def _post_tool_use(
                     readback_keys=readback_keys,
                 )
             else:
-                _invalidate_owner_repo_create_preflight(
+                _consume_preflight_aliases(
                     connection, session_id, turn_id, write
                 )
                 _upsert_activity(

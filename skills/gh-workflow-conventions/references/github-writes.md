@@ -51,6 +51,10 @@ publication owner under [delegation guidance](delegation.md). A sentinel absence
 check does not reserve the target against another publisher. This adds no owner
 handoff requirement to an ordinary solo invocation.
 
+Use the same separate steps with host-directed native tools. Check returned
+fields directly. A header-only response, silent command or still-running process
+cannot establish the current state.
+
 1. Finish local preparation and make the payload reviewable. Read the target's
    live identity, state, head, and operation-specific gates in a separate `gh`
    command with literal repository scope. Inspect the result before writing.

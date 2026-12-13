@@ -129,7 +129,9 @@ from siblings cancelled before completing verification. If an unchanged
 reproducible failure would be included in `--failed`, prefer an authorized
 targeted rerun of cancelled jobs using
 `gh run rerun --repo OWNER/REPO --job <databaseId>`, checking the
-dependency scope, or report the remaining coverage gap. Preserve the original
+dependency scope, or report the remaining coverage gap. Inspect the exact job via
+`gh api repos/OWNER/REPO/actions/jobs/<databaseId>` before and after the rerun.
+Refresh the run's latest jobs separately to verify the new attempt. Preserve the original
 failure in the handoff; recovered sibling coverage does not make the workflow green.
 
 For warning-only docs builds changed by the PR, compare relevant warnings with

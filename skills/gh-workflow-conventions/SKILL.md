@@ -22,8 +22,9 @@ adding helpers or recommending a different model or effort, read
 
 ## Target and authorization
 
-- Use `gh` for every GitHub interaction, not MCP, browser automation, or the web
-  UI. Local Git operations use `git`.
+- Use `gh` for GitHub and `git` for local Git. When the host or user directs
+  a native GitHub tool, apply the same target, authorization, preflight and
+  readback requirements there. Shell hooks cannot verify native tool calls.
 - Resolve the repository and PR/issue from the explicit user target. A terse
   continuation inherits the immediately preceding explicit target in the same
   task; otherwise resolve “this PR” from the current branch. Announce the resolved
