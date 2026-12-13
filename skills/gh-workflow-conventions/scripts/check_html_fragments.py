@@ -28,15 +28,21 @@ class Page(HTMLParser):
             self.base = attrs["href"]
 
 
+def origin(url):
+    default = {"https": 443, "http": 80}.get(url.scheme)
+    return url.scheme, url.hostname, url.port if url.port is not None else default
+
+
 def check(root, base_url):
     root = Path(root).resolve()
     if not root.is_dir():
         raise ValueError("rendered root must be an existing directory")
     base = urlsplit(base_url)
-    if base.scheme not in ("http", "https") or not base.netloc or base.query or base.fragment:
+    if base.scheme not in ("http", "https") or not base.hostname or base.query or base.fragment:
         raise ValueError("base URL must be an HTTP(S) directory URL without query or fragment")
     base_url = base_url.rstrip("/") + "/"
     base = urlsplit(base_url)
+    base_origin = origin(base)
     cache = {}
 
     def page(path):
@@ -63,7 +69,7 @@ def check(root, base_url):
             fragment = unquote(url.fragment).split(":~:", 1)[0]
             if not fragment:
                 continue  # Empty and native text-only fragments are not named anchors.
-            if (url.scheme, url.netloc) != (base.scheme, base.netloc) or not url.path.startswith(base.path):
+            if origin(url) != base_origin or not url.path.startswith(base.path):
                 skipped += 1
                 continue
             target = root / unquote(url.path[len(base.path):])

@@ -43,6 +43,16 @@ class FragmentTests(unittest.TestCase):
         self.write("topic/index.html", '<h2 id="Title"></h2>')
         self.assertTrue(self.run_check()["passed"])
 
+    def test_host_case_and_default_ports_are_normalized_without_folding_fragments(self):
+        self.write("index.html", '<h1 id="Visible">Home</h1>'
+                   '<a href="https://EXAMPLE.ORG/manual/#visible">bad case</a>'
+                   '<a href="https://EXAMPLE.ORG:443/manual/#missing">missing</a>'
+                   '<a href="https://example.org:8443/manual/#external">elsewhere</a>')
+        report = self.run_check()
+        self.assertEqual(report["checked_fragments"], 2)
+        self.assertEqual(report["skipped_external_or_non_html"], 1)
+        self.assertEqual(len(report["broken"]), 2)
+
     def test_missing_page_and_missing_anchor(self):
         self.write("index.html", '<a href="missing/#Title">missing</a><a href="other.html#Title">other</a>')
         self.write("other.html", '<h2 id="Different"></h2>')
