@@ -128,7 +128,7 @@ class InstallationTests(unittest.TestCase):
             ("Antigravity", self.antigravity.parent / "hooks.json"),
         ):
             original = path.read_text()
-            for change in ("stop-only", "matcher", "duplicate", "agent", "disabled"):
+            for change in ("stop-only", "matcher", "duplicate", "agent", "disabled", "noop", "help"):
                 with self.subTest(client=client, change=change):
                     doc = json.loads(original)
                     key = "secquoia-hooks" if client == "Antigravity" else "hooks"
@@ -143,6 +143,14 @@ class InstallationTests(unittest.TestCase):
                     elif change == "agent":
                         handler = group["hooks"][0]
                         handler["command"] = handler["command"].replace("--agent ", "--agent other-")
+                    elif change in {"noop", "help"}:
+                        handler = group["hooks"][0]
+                        parts = shlex.split(handler["command"])
+                        if change == "noop":
+                            parts[0] = "true"
+                        else:
+                            parts.append("--help")
+                        handler["command"] = shlex.join(parts)
                     elif client == "Antigravity":
                         groups["enabled"] = False
                     else:

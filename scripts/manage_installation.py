@@ -468,20 +468,28 @@ def expected_matchers(agent: str) -> dict[str, str | None]:
 
 def matches_handler(command: str, agent: str, event: str) -> bool:
     tokens = shlex.split(command)
-    if not tokens or not shutil.which(tokens[0]):
+    if not _extract_hook_runner(tokens):
+        return False
+    interpreter = shutil.which(tokens[0])
+    if not interpreter or not re.fullmatch(
+        r"(?:python|pypy)(?:3(?:\.\d+)?t?)?(?:\.exe)?", Path(interpreter).name, re.I
+    ):
         return False
 
-    def values(flag: str) -> list[str]:
-        return [tokens[i + 1] if token == flag and i + 1 < len(tokens)
-                else token.partition("=")[2]
-                for i, token in enumerate(tokens) if token == flag or token.startswith(flag + "=")]
-
-    return (
-        values("--agent") == [agent]
-        and values("--event") == ([event] if agent == "antigravity" else [])
-        and values("--installation-id") == [HOOK_INSTALLATION_ID]
-        and values("--mode") in (["audit"], ["enforce"])
-    )
+    # Recognize only the installer arguments. Extra flags such as --help can
+    # exit successfully without processing any event. Never run a config to inspect it.
+    args = iter(tokens[tokens.index("hook") + 1:])
+    options = {}
+    for token in args:
+        key, sep, value = token.partition("=")
+        if key in options:
+            return False
+        options[key] = value if sep else next(args, None)
+    mode = options.pop("--mode", None)
+    expected = {"--agent": agent, "--installation-id": HOOK_INSTALLATION_ID}
+    if agent == "antigravity":
+        expected["--event"] = event
+    return mode in {"audit", "enforce"} and options == expected
 
 
 def inspect_hook_config(

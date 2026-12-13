@@ -4711,21 +4711,19 @@ def _successful_response(payload: dict[str, Any], agent: str) -> bool:
     )
     if event == "PostToolUseFailure":
         return False
-    if agent == "antigravity":
-        error = payload.get("error")
-        exit_code = payload.get("exitCode") or payload.get("exit_code") or 0
-        return not bool(error or exit_code)
     response = payload.get("tool_response")
-    if response is None:
+    # Antigravity may omit tool_response. Its top-level failure and completion
+    # fields still take precedence over the PostToolUse event.
+    if response is None and agent != "antigravity":
         return False
     if isinstance(response, dict):
         if agent == "codex" and response.get("session_id") and not (
             "exit_code" in response or "exitCode" in response
         ):
             return False
-        if agent == "claude":
-            # Native Bash reports success by event. Respect explicit failure
-            # metadata without interpreting user-controlled stdout as status.
+        if agent in {"claude", "antigravity"}:
+            # Respect explicit failure metadata without interpreting
+            # user-controlled stdout as status.
             response = {k: v for k, v in response.items() if k not in _OUTPUT_PAYLOAD_KEYS}
     top_level_outcome = {
         key: payload.get(key)

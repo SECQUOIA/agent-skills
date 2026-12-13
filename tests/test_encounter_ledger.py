@@ -2180,6 +2180,18 @@ class EncounterLedgerTests(unittest.TestCase):
         self._run_codex("PostToolUse", f"gh api -XHEAD {endpoint}", {"exit_code": 0})
         self.assertIn("systemMessage", self._run_codex("Stop"))
 
+    def test_explicit_incomplete_or_failed_outcomes_override_provider_success_events(self):
+        for agent in ("codex", "claude", "antigravity"):
+            base = {"hook_event_name": "PostToolUse"}
+            if agent != "antigravity":
+                base["tool_response"] = {"stdout": "ok"}
+            self.assertTrue(ledger._successful_response(base, agent))
+            self.assertTrue(ledger._successful_response(dict(base, exitCode="0"), agent))
+            for meta in ({"status": "pending"}, {"exitCode": None}, {"exit_code": 1},
+                         {"success": False}, {"tool_response": {"status": "running"}}):
+                with self.subTest(agent=agent, meta=meta):
+                    self.assertFalse(ledger._successful_response({**base, **meta}, agent))
+
     def test_compound_and_replayed_alias_writes_and_inexact_readback(self):
         def hook(event, command="", result=None):
             return ledger.run_hook(hook_payload(event, command, result), agent="codex",
