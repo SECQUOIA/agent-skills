@@ -1486,7 +1486,12 @@ def generate_derived(kb: Path, papers: dict[str, dict[str, Any]]) -> None:
                     if text(data.get("url")):
                         details.append(text(data.get("url")))
                     suffix = f" {'; '.join(details)}" if details else ""
-                lines.append(f"- [[{slug}]] — {text(data.get('title'))} — {text(data.get('authors'))} ({text(data.get('year'))}), {text(data.get('venue'))}.{suffix}")
+                authors = text(data.get("authors"))
+                year = text(data.get("year"))
+                byline = f"{authors} ({year})".strip() if year else authors
+                publication = ", ".join(filter(None, (byline, text(data.get("venue")))))
+                entry = " — ".join(filter(None, (f"- [[{slug}]]", text(data.get("title")), publication)))
+                lines.append(entry + ("" if entry.endswith((".", "?", "!")) else ".") + suffix)
         lines.append("")
     atomic_write_text(kb / "index.md", "\n".join(lines))
 

@@ -8,7 +8,7 @@ Use Python 3.11+ or install `tomli` on Python 3.10. Save the live evidence into 
 
 ```bash
 # 1. Set COMMIT to the verified release SHA. Set SUBDIR only for a nested package.
-if [ -n "$SUBDIR" ]; then
+if [ -n "${SUBDIR:-}" ]; then
   git show "$COMMIT:$SUBDIR/Project.toml" > "$SCRATCH/Project.toml"
   PACKAGE_TREE="$(git rev-parse "$COMMIT:$SUBDIR")"
 else

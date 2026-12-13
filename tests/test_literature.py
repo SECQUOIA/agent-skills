@@ -372,7 +372,7 @@ class LitTests(unittest.TestCase):
         with contextlib.redirect_stdout(stdout):
             self.assertEqual(lit.main(["check", str(self.kb)]), 0)
         self.assertIn("KB_CHECK=ok", stdout.getvalue())
-        self.assertIn("Minimal Standard", (self.kb / "index.md").read_text(encoding="utf-8"))
+        self.assertIn(" — Minimal Standard.\n", (self.kb / "index.md").read_text(encoding="utf-8"))
         self.assertIn("Minimal Standard", (self.kb / "references.bib").read_text(encoding="utf-8"))
 
     def test_duplicate_bytes_and_existing_doi_do_not_create_packages(self) -> None:
