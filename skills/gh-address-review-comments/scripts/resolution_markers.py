@@ -19,14 +19,18 @@ def markers(head, summary, targets):
 
     identities = set()
     comments = {}
+    roots = {}
     for target in targets:
         if not isinstance(target, str):
             raise ValueError("expected a target string")
-        match = re.fullmatch(r"(comment|followup):([1-9][0-9]*)", target)
+        match = re.fullmatch(r"(comment|followup):([1-9][0-9]*)(?::root:([1-9][0-9]*))?", target)
         if match:
             # Follow-up status chooses a reply format, not a different target.
             identity = f"comment:{match[2]}"
+            if match[1] == "followup" and not match[3]:
+                raise ValueError("followup requires the verified top-level REST ID (:root:ID)")
             comments[match[2]] = match[1]
+            roots[match[2]] = match[3] or match[2]
         elif re.fullmatch(r"(?:review|discussion):[1-9][0-9]*(?::[^\r\n]+)?", target) and target == target.strip():
             identity = target
         else:
@@ -43,6 +47,7 @@ def markers(head, summary, targets):
     return {
         "batch": digest,
         "summary": f"{batch}:target=summary -->",
+        "reply_roots": dict(sorted(roots.items())),
         "replies": {
             key: f"{batch if kind == 'followup' else prefix}:comment={key} -->"
             for key, kind in sorted(comments.items())
@@ -55,7 +60,7 @@ def main():
     parser.add_argument("--head", required=True)
     parser.add_argument("--summary", required=True, type=Path, help="unmarked UTF-8 Markdown")
     parser.add_argument("--targets", required=True, type=Path,
-                        help="JSON array, e.g. [\"comment:42\",\"review:17:bounds\"]")
+                        help="JSON array, e.g. [\"comment:42\",\"followup:9:root:7\",\"review:17:bounds\"]")
     args = parser.parse_args()
     try:
         result = markers(args.head, args.summary.read_text(encoding="utf-8"),

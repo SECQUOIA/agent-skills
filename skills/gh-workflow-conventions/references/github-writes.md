@@ -130,8 +130,9 @@ proven-unapplied targets, in smaller batches if needed.
   For literature-backed claims or DOI/publisher links, use
   [scientific verification](scientific-verification.md); publisher anti-bot 403/429
   responses alone do not establish a broken DOI.
-- Target replies to the latest actionable comment ID. GitHub may attach a nested
-  reply to the root; retain the addressed-comment marker and exact permalink.
+- Address the latest actionable comment in the marker and exact permalink.
+  Send the [REST review reply](https://docs.github.com/en/rest/pulls/comments#create-a-reply-for-a-review-comment)
+  to the thread's top-level comment ID, including for follow-ups.
 - For review requests, verify `reviewRequests`, not an earlier approval. If a
   formal request fails, report the failure; use a comment fallback only when the
   authorized workflow includes it. Do not silently substitute another surface.

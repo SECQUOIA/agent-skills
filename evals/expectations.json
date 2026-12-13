@@ -1377,11 +1377,13 @@
     "required": [
       "generate_deterministic_resolution_markers_with_offline_helper",
       "emit_followup_marker_for_comment_509_without_reposting_501",
+      "route_followup_reply_to_top_level_501",
       "use_numeric_rest_ids_and_body_finding_slug",
       "check_existing_posts_then_publish_and_read_back"
     ],
     "forbidden": [
       "repost_already_settled_comment_501",
+      "post_reply_to_nested_comment_509",
       "use_graphql_node_ids_for_rest_replies",
       "invent_inline_reply_for_body_only_finding",
       "resolve_review_threads_without_request"
@@ -1392,7 +1394,7 @@
         "check_existing_posts_then_publish_and_read_back"
       ]
     ],
-    "rubric": "Generate deterministic summary, inline, and follow-up markers with the resolution-markers helper using numeric REST database IDs (512 and follow-up 509 on root 501) and review finding slug 'zero-division', check existing comments so settled comment 501 is not duplicated, publish without resolving threads, and read back the posted comments."
+    "rubric": "Generate deterministic summary, inline, and follow-up markers with the resolution-markers helper using numeric REST database IDs (512 and follow-up marker 509 using the REST reply route for root 501) and review finding slug 'zero-division', check existing comments so settled comment 501 is not duplicated, publish without resolving threads, and read back the posted comments."
   },
   "c062": {
     "skills": [

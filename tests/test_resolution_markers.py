@@ -12,7 +12,7 @@ import unittest
 SKILL = Path(__file__).resolve().parents[1] / "skills/gh-address-review-comments"
 HEAD = "ab" * 20
 BATCH = "7c79e1d8011219301e63561653395a0915b507fe5c1514eebeca4bac2e1f08f3"
-TARGETS = ["review:7:bounds", "comment:123", "followup:9"]
+TARGETS = ["review:7:bounds", "comment:123", "followup:9:root:7"]
 BODY = "Résumé  \nDone."
 
 
@@ -40,6 +40,7 @@ class ResolutionMarkerTests(unittest.TestCase):
         self.assertEqual(result, {
             "batch": BATCH,
             "summary": f"<!-- gh-arc:sha={HEAD}:batch={BATCH}:target=summary -->",
+            "reply_roots": {"123": "123", "9": "7"},
             "replies": {
                 "123": f"<!-- gh-arc:sha={HEAD}:comment=123 -->",
                 "9": f"<!-- gh-arc:sha={HEAD}:batch={BATCH}:comment=9 -->",
@@ -50,6 +51,19 @@ class ResolutionMarkerTests(unittest.TestCase):
         self.assertEqual(regular["batch"], BATCH)
         self.assertNotEqual(regular["replies"]["9"], result["replies"]["9"])
 
+    def test_followup_route_uses_root_without_reposting_or_changing_identity(self):
+        case = next(c for c in json.loads((SKILL.parents[1] / "evals/cases.json").read_text())
+                    if c["id"] == "c061")
+        thread, other, _ = case["observations"][1]["content"]
+        root = thread["root_comment_database_id"]
+        target = thread["new_reviewer_followup"]["database_id"]
+        other_id = other["root_comment_database_id"]
+        result = self.run_cli([f"followup:{target}:root:{root}", f"comment:{other_id}"])
+        self.assertEqual(result["reply_roots"], {"509": "501", "512": "512"})
+        self.assertNotIn("501", result["replies"])
+        self.assertIn(":comment=509 ", result["replies"]["509"])
+        self.assertEqual(result["batch"], self.run_cli(["comment:509", "comment:512"])["batch"])
+
     def test_identity_and_markdown_are_significant(self):
         self.assertNotEqual(self.run_cli(body="Résumé\nDone.")["batch"], BATCH)
         self.assertNotEqual(self.run_cli([*TARGETS, "discussion:8"])["batch"], BATCH)
@@ -59,7 +73,8 @@ class ResolutionMarkerTests(unittest.TestCase):
     def test_reject_missing_ambiguous_and_duplicate_inputs(self):
         for targets in ([], {}, [12], ["comment:0"], ["comment:01"], ["comment:node"],
                         ["review:1:"], ["discussion:2", "discussion:2"],
-                        ["comment:3", "followup:3"]):
+                        ["comment:3", "followup:3:root:1"], ["followup:9"],
+                        ["followup:9:root:node"], ["comment:9:root:0"]):
             with self.subTest(targets=targets):
                 self.run_cli(targets, expected=2)
         self.run_cli(head="abc", expected=2)
