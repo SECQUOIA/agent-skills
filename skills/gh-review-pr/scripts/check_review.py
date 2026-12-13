@@ -48,7 +48,7 @@ def anchor(locations, comment, prefix=""):
     return locations[side, line]
 
 
-def check_payload(files, payload, head):
+def check_payload(files, payload, head, body_findings=None):
     if not head or not re.fullmatch(r"[a-f0-9]{40}", head) or head != payload["commit_id"]:
         raise ValueError("review commit must equal the verified full head SHA")
     body = payload["body"]
@@ -57,6 +57,8 @@ def check_payload(files, payload, head):
     findings = re.findall(r"<!-- gh-review-pr:finding=(.*?) -->", body)
     if len(set(findings)) != len(findings) or any(not slug.strip() for slug in findings):
         raise ValueError("empty or duplicate finding marker")
+    if body_findings is not None and sorted(body_findings) != sorted(findings):
+        raise ValueError("body finding markers do not match the review inventory")
     comments = payload["comments"]
     if not isinstance(comments, list):
         raise ValueError("expected an inline comment array")
@@ -115,6 +117,8 @@ def main():
     parser.add_argument("--names", type=Path, required=True, help="git diff --no-renames --name-only -z output")
     parser.add_argument("--payload", type=Path, help="proposed review JSON")
     parser.add_argument("--head", help="verified full SHA, required with --payload")
+    parser.add_argument("--body-findings", nargs="*", metavar="SLUG",
+                        help="expected body-only finding slugs from the review inventory")
     args = parser.parse_args()
     try:
         with args.files.open(encoding="utf-8") as handle:
@@ -124,9 +128,11 @@ def main():
             return 1
         if args.payload:
             payload = json.loads(args.payload.read_text(encoding="utf-8"))
-            report["anchors_checked"] = check_payload(files, payload, args.head)
-        elif args.head:
-            parser.error("--head requires --payload")
+            report["anchors_checked"] = check_payload(files, payload, args.head, args.body_findings)
+            if args.body_findings is not None:
+                report["body_findings_checked"] = len(args.body_findings)
+        elif args.head or args.body_findings is not None:
+            parser.error("--head and --body-findings require --payload")
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.error(f"invalid review evidence: {error}")
     print(json.dumps(report, indent=2))
