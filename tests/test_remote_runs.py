@@ -18,6 +18,7 @@ import tempfile
 import time
 import traceback
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -533,6 +534,21 @@ class RemoteRunsTests(unittest.TestCase):
         self.assertFalse(self.claim("cpu-only").exists())
         self.assertTrue(self.terminal("cpu-only")["quiescent"])
 
+    def test_cpu_only_clears_inherited_and_unset_gpu_visibility(self):
+        for i, mask in enumerate((None, "2,3")):
+            with self.subTest(mask=mask), mock.patch.dict(os.environ):
+                if mask is None:
+                    os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+                else:
+                    os.environ["CUDA_VISIBLE_DEVICES"] = mask
+                marker = self.root / f"mask-{i}.txt"
+                code = ("from pathlib import Path; import os; "
+                        f"Path({str(marker)!r}).write_text(os.environ['CUDA_VISIBLE_DEVICES'])")
+                call = self.run_job(f"cpu-mask-{i}", code, probe_mode="gpu-unknown")
+                self.assertEqual(call.wait(), 0, call.stdout + call.stderr)
+                self.assertEqual(marker.read_text(), "")
+                self.assertEqual(os.environ.get("CUDA_VISIBLE_DEVICES"), mask)
+
     def test_primary_exit_does_not_release_detached_descendant_reservation(self):
         marker = self.root / "detached.pid"
         child_code = self.sleeper(marker, seconds=.8)
@@ -779,7 +795,8 @@ class RemoteRunsTests(unittest.TestCase):
             f"'threads': {{key: os.environ.get(key) for key in {variables!r}}}, "
             "'gpu': os.environ.get('CUDA_VISIBLE_DEVICES')}))"
         )
-        call = self.run_job("effective-worker", code, options=["--gpus", "2", "--threads", "1"])
+        with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "1,2"}):
+            call = self.run_job("effective-worker", code, options=["--gpus", "2", "--threads", "1"])
         self.assertEqual(call.wait(), 0, call.stdout + call.stderr)
         result = json.loads(marker.read_text())
         self.assertEqual(result["affinity"], [self.allowed[0]])

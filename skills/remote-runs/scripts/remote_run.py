@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import ctypes
-import errno
 import fcntl
 import grp
 import hashlib
@@ -690,9 +689,10 @@ def supervise(args, path, config, claim, admission, cancel):
         gate_read, gate_write = os.pipe()
         environment = dict(os.environ)
         environment.update(thread_env)
-        if args.gpus:
-            environment["CUDA_VISIBLE_DEVICES"] = ",".join(
-                admission["gpu"]["devices"][str(index)]["uuid"] for index in args.gpus)
+        # Empty visibility prevents a CPU-only worker inheriting a parent GPU mask.
+        environment["CUDA_VISIBLE_DEVICES"] = ",".join(
+            admission["gpu"]["devices"][str(index)]["uuid"] for index in args.gpus
+        )
         worker_args = [sys.executable, "-B", str(script), "_worker", "--ready-fd", str(ready_write),
                        "--gate-fd", str(gate_read), "--cpus", ",".join(map(str, claim["cpus"])), "--", *command]
         try:

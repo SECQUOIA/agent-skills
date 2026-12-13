@@ -10,7 +10,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import math
-import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess

@@ -108,7 +108,9 @@ excess utilization or excess allocated device memory blocks dispatch. The idle
 device-memory allowance defaults to zero; a nonzero
 `--max-gpu-memory-mib` needs a verified idle baseline for that host. Device roles,
 thermal defects and scratch exceptions come from its profile; none are built in.
-CPU-only work never requires `nvidia-smi`.
+CPU-only work does not require `nvidia-smi`. The launcher sets
+`CUDA_VISIBLE_DEVICES` to the reserved UUIDs or an empty string for CPU-only
+workers. This controls CUDA discovery. Use the host scheduler for device isolation.
 
 `--wait` is one overall admission deadline, not a fresh timeout per resource.
 Without it the runner fails promptly when resources are unavailable. Runtime
