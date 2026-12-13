@@ -20,9 +20,13 @@ until their integration is verified.
   into deliverables. Inspect selected archive contents and generated outputs for
   embedded private inputs before sharing; preserve local-only source material locally.
 - To undo accidental staging, use `git restore --staged` for previously tracked
-  files. `git rm --cached` on them stages a deletion. For newly assembled trees,
-  inspect ignored paths too; broad ignores can silently omit required data/evidence.
-  Verify the intended inventory before removing any working copies.
+  files. `git rm --cached` on them stages a deletion. First distinguish newly added
+  paths with `git diff --cached --diff-filter=A --name-only`; reserve
+  `git rm --cached` for those paths. Inspect `git diff --cached --stat` before
+  committing and `git show --stat` afterward to catch unintended deletions.
+  For newly assembled trees, inspect ignored paths too; broad ignores can silently
+  omit required data/evidence. Verify the intended inventory before removing any
+  working copies.
 - Preserve existing line endings and JSON serialization. For CRLF, inspect
   `git ls-files --eol` and use CR-aware comparisons rather than normalizing a whole
   file to silence whitespace diagnostics. A no-index diff exit 1 can mean files
