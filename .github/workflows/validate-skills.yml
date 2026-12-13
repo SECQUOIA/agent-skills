@@ -36,4 +36,32 @@ jobs:
         run: |
           "$RUNNER_TEMP/secquoia-validation/bin/python" -B -m unittest discover -s tests
       - name: Check shell syntax
-        run: bash -n install.sh uninstall.sh
+        run: |
+          bash -n install.sh
+          bash -n uninstall.sh
+          bash -n hooks/pre-push
+
+  literature:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install PDF and English OCR dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils tesseract-ocr-eng
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/literature"
+          "$RUNNER_TEMP/literature/bin/python" -m pip install pymupdf4llm==1.28.2 pyyaml==6.0.2
+      - name: Run all literature tests and reject skips
+        run: |
+          export TESSDATA_PREFIX="$(dirname "$(dpkg-query -L tesseract-ocr-eng | grep '/eng.traineddata$')")"
+          test -s "$TESSDATA_PREFIX/eng.traineddata"
+          "$RUNNER_TEMP/literature/bin/python" -B - <<'PYTHON'
+          import unittest
+          suite = unittest.defaultTestLoader.discover("tests", pattern="test_literature.py")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.testsRun or not result.wasSuccessful() or result.skipped:
+              raise SystemExit("Literature tests must all run and pass")
+          PYTHON

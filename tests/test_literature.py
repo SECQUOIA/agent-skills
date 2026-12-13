@@ -46,7 +46,7 @@ SPEC.loader.exec_module(lit)
 
 
 class SourceServer:
-    def __init__(self, pdf: bytes):
+    def __init__(self, pdf: bytes = b""):
         self.pdf = pdf
         source = self
 
@@ -134,10 +134,6 @@ class LocalServer:
         self.thread.join()
 
 
-@unittest.skipUnless(
-    pymupdf is not None and HAS_PYMUPDF4LLM,
-    "requires pymupdf4llm (run via uv run --with pymupdf4llm==1.28.2 --with pyyaml==6.0.2)",
-)
 class LitTests(unittest.TestCase):
     def test_xml_detection_preserves_office_archive_type(self) -> None:
         self.assertEqual(lit.source_extension(b"<article/>", "application/xml; charset=utf-8"), "xml")
@@ -161,13 +157,21 @@ class LitTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.root)}), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(lit.main(["init", str(self.project)]), 0)
         self.kb = self.project / "literature"
-        self.pdf = self.root / "source.pdf"
+
+    @property
+    def pdf(self) -> Path:
+        if pymupdf is None or not HAS_PYMUPDF4LLM:
+            self.skipTest("requires the PDF extraction dependencies")
+        path = self.root / "source.pdf"
+        if path.exists():
+            return path
         document = pymupdf.open()
         for page_number in (1, 2):
             page = document.new_page()
             page.insert_text((72, 72), f"Page {page_number} has a concrete result: {page_number * 10}.")
-        document.save(self.pdf)
+        document.save(path)
         document.close()
+        return path
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -196,7 +200,7 @@ class LitTests(unittest.TestCase):
         return sorted(path for path in (self.kb / "papers").iterdir() if path.is_dir())
 
     def test_explicit_text_extracts_patch_url(self) -> None:
-        with SourceServer(self.pdf.read_bytes()) as server:
+        with SourceServer() as server:
             status, results = self.ingest([{
                 "id": "R-N001", "title": "Bound correction", "authors": "Doe, Jane",
                 "year": 2026, "oa_url": server + "/change.patch", "fulltext_format": "text",
@@ -209,7 +213,7 @@ class LitTests(unittest.TestCase):
         self.assertEqual(results[0]["fulltext"], "text")
         self.assertEqual(lit.frontmatter(package / "paper.md")["status"], "unread")
 
-    @unittest.skipUnless(_has_tessdata(), "local Tesseract data unavailable")
+    @unittest.skipUnless(HAS_PYMUPDF4LLM and _has_tessdata(), "local Tesseract data unavailable")
     def test_scanned_pdf_ocr_promotion_preserves_original(self) -> None:
         text_doc = pymupdf.open()
         page = text_doc.new_page()
@@ -239,7 +243,7 @@ class LitTests(unittest.TestCase):
         self.assertIn("Tesseract OCR", metadata["extraction_note"])
 
     def assert_failed_retrieval(self, path: str, note_fragment: str) -> None:
-        with SourceServer(self.pdf.read_bytes()) as server:
+        with SourceServer() as server:
             status, results = self.ingest([{
                 "id": "R-N001", "title": "Claimed PDF", "authors": "Doe, Jane",
                 "year": 2024, "oa_url": server + path,
@@ -266,7 +270,7 @@ class LitTests(unittest.TestCase):
         self.assert_failed_retrieval("/xhtml", "rejected HTML body")
 
     def test_explicit_fulltext_html_promotes_and_preserves_original(self) -> None:
-        with SourceServer(self.pdf.read_bytes()) as server:
+        with SourceServer() as server:
             candidate = {"id": "R-N001", "title": "Verified documentation", "type": "software",
                          "oa_url": server + "/fulltext-html"}
             status, _ = self.ingest([candidate])
@@ -290,7 +294,7 @@ class LitTests(unittest.TestCase):
         self.assertIn("one logical page", data["extraction_note"])
 
     def test_explicit_html_does_not_accept_html_masquerading_as_pdf(self) -> None:
-        with SourceServer(self.pdf.read_bytes()) as server:
+        with SourceServer() as server:
             status, _ = self.ingest([{"id": "R-N001", "title": "PDF required",
                                       "oa_url": server + "/fake.pdf", "fulltext_format": "html"}])
         self.assertEqual(status, 0)
@@ -299,7 +303,7 @@ class LitTests(unittest.TestCase):
         self.assertIn("non-PDF body where PDF was expected", data["retrieval_note"])
 
     def test_explicit_jats_extracts_article_body_and_preserves_xml(self) -> None:
-        with SourceServer(self.pdf.read_bytes()) as server:
+        with SourceServer() as server:
             status, _ = self.ingest([{"id": "R-N001", "title": "Verified article",
                                       "oa_url": server + "/fulltext-jats", "fulltext_format": "jats"}])
         self.assertEqual(status, 0)
@@ -315,7 +319,7 @@ class LitTests(unittest.TestCase):
         self.assertNotIn("retrieval_note", data)
 
     def test_jats_metadata_without_body_stays_unread_without_fulltext(self) -> None:
-        with SourceServer(self.pdf.read_bytes()) as server:
+        with SourceServer() as server:
             status, _ = self.ingest([{"id": "R-N001", "title": "Metadata only",
                                       "oa_url": server + "/metadata-jats", "fulltext_format": "jats"}])
         self.assertEqual(status, 0)
@@ -339,7 +343,7 @@ class LitTests(unittest.TestCase):
         self.assertTrue((package / "original.pdf").is_file())
 
     def test_non_web_oa_url_is_rejected_without_copying(self) -> None:
-        status, _ = self.ingest([{"id": "R-N001", "title": "Local URL", "oa_url": self.pdf.as_uri()}])
+        status, _ = self.ingest([{"id": "R-N001", "title": "Local URL", "oa_url": (self.root / "local.pdf").as_uri()}])
         self.assertEqual(status, 0)
         package = self.packages()[0]
         self.assertEqual(lit.frontmatter(package / "paper.md")["retrieval_note"], "unsupported URL scheme")
@@ -351,7 +355,7 @@ class LitTests(unittest.TestCase):
         self.assertEqual(lit.frontmatter(self.packages()[0] / "paper.md")["retrieval_note"], "invalid URL")
 
     def test_non_pdf_download_is_kept_as_an_artifact(self) -> None:
-        with SourceServer(self.pdf.read_bytes()) as server:
+        with SourceServer() as server:
             status, _ = self.ingest([{"id": "R-N001", "title": "Artifact", "oa_url": server + "/artifact"}])
         self.assertEqual(status, 0)
         package = self.packages()[0]
@@ -397,6 +401,7 @@ class LitTests(unittest.TestCase):
         self.assertIn("timeout after 0.01s; used pdftotext", data["extraction_note"])
         self.assertEqual(len(lit.PAGE_RE.findall((package / "fulltext.md").read_text(encoding="utf-8"))), 2)
 
+    @unittest.skipUnless(pymupdf and HAS_PYMUPDF4LLM, "requires PDF extraction")
     def test_extracted_marker_shaped_text_is_neutralized(self) -> None:
         source = self.root / "marker.pdf"
         document = pymupdf.open()
@@ -501,6 +506,7 @@ class LitTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(results[0]["result"], "promoted")
         self.assertIn(f"WARNING: {slug}: replacing existing note body", stderr.getvalue())
+        self.assertIn("Prior note.", (self.kb / results[0]["previous_note"]).read_text())
         package = self.kb / "papers" / slug
         data = lit.frontmatter(package / "paper.md")
         self.assertEqual(data["access"], "user-supplied")
@@ -546,7 +552,7 @@ class LitTests(unittest.TestCase):
             self.assertEqual(lit.main(["check", str(self.kb)]), 0)
 
     def test_promotion_replaces_open_artifact_without_replace_flag(self) -> None:
-        with SourceServer(self.pdf.read_bytes()) as server:
+        with SourceServer() as server:
             status, results = self.ingest([{
                 "id": "R-N001", "title": "HTML-only Source",
                 "oa_url": server + "/artifact",
@@ -648,7 +654,7 @@ class LitTests(unittest.TestCase):
         note.write_text(note.read_text(encoding="utf-8") + "\nPrior note.\n", encoding="utf-8")
         before = {path.name: path.read_bytes() for path in package.iterdir()}
 
-        with SourceServer(self.pdf.read_bytes()) as server:
+        with SourceServer() as server:
             status, results = self.ingest([{
                 "id": "R-N002", "slug": slug, "oa_url": server + "/html",
             }])
@@ -658,6 +664,101 @@ class LitTests(unittest.TestCase):
         self.assertEqual(results[0]["reason"], "rejected HTML body")
         self.assertEqual({path.name: path.read_bytes() for path in package.iterdir()}, before)
         self.assertFalse((self.kb / ".staging").exists())
+
+    def test_ambiguous_components_and_identifier_replacement(self) -> None:
+        lane = self.write_jsonl("lane.jsonl", [
+            {"doi": "10.2/one", "arxiv": "2401.12345v1"},
+            {"doi": "10.2/two", "arxiv": "2401.12345"},
+            {"doi": "10.2/two", "arxiv": "2402.54321"},
+        ])
+        out = self.root / "dedup.jsonl"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(lit.main(["dedup", "--kb", str(self.kb), "--prefix", "D",
+                                       "--out", str(out), str(lane)]), 0)
+        rows = lit.read_jsonl(out)
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(set(row["identifier_conflict"]) == {"doi", "arxiv"} for row in rows))
+        self.assertEqual(self.ingest(rows)[0], 1)
+        self.assertEqual(self.packages(), [])
+        _, results = self.ingest([{"id": "a", "doi": "10.2/one", "arxiv": "2401.12345", "title": "Old"}])
+        slug = results[0]["slug"]
+        note = self.kb / "papers" / slug / "paper.md"
+        note.write_bytes(note.read_bytes() + b"Human note\r\n")
+        original = note.read_bytes()
+        source = self.root / "copy.txt"
+        source.write_text("A result")
+        update = {"id": "b", "file": str(source), "doi": "10.2/two", "arxiv": "2401.12345"}
+        for extra in ({}, {"slug": slug}, {"slug": slug, "previous_identifiers": {"doi": "10.2/wrong"}}):
+            self.assertEqual(self.ingest([{**update, **extra}])[0], 1)
+            self.assertEqual(note.read_bytes(), original)
+        update.update(slug=slug, previous_identifiers={"doi": "doi:10.2/ONE"})
+        with mock.patch.object(lit.os, "fsync", side_effect=OSError("disk full")):
+            self.assertEqual(self.ingest([update])[0], 1)
+            self.assertEqual(note.read_bytes(), original)
+        with contextlib.redirect_stderr(io.StringIO()):
+            status, results = self.ingest([update])
+        self.assertEqual(status, 0)
+        self.assertEqual((self.kb / results[0]["previous_note"]).read_bytes(), original)
+        self.assertNotIn(b"Human note", note.read_bytes())
+        self.assertEqual(lit.frontmatter(note)["status"], "unread")
+        self.assertEqual(lit.frontmatter(note)["doi"], "10.2/two")
+
+    def test_literal_ignore_paths_and_existing_kb_drift(self) -> None:
+        repo = self.root / "repo"
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+        repo.mkdir()
+        git("init", "-q")
+        for name in ("trial[1]", "#batch", "!draft", "a*b?", "space here", "back\\slash"):
+            with self.subTest(name=name), contextlib.redirect_stdout(io.StringIO()):
+                project = repo / name
+                project.mkdir()
+                self.assertEqual(lit.main(["init", str(project)]), 0)
+                kb = project / "literature"
+                inbox = kb / "inbox" / "private.txt"
+                inbox.write_text("fake")
+                git("check-ignore", "--quiet", "--", str(inbox))
+                self.assertEqual(git("ls-files", "--others", "--exclude-standard", "--", str(inbox)).stdout, b"")
+        git("add", "-f", "--", str(inbox))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(lit.main(["check", str(kb)]), 1)
+        kb = repo / "trial[1]" / "literature"
+        (repo / ".gitignore").write_text("")
+        args = ["ingest", "--kb", str(kb), "--candidates", str(self.write_jsonl("c", [{"id": "1"}])),
+                "--decisions", str(self.write_jsonl("d", [{"id": "1", "accept": True, "reason": "test"}])),
+                "--results", str(self.root / "res")]
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(lit.main(args), 1)
+            (repo / ".gitignore").unlink()
+            (repo / ".gitignore").symlink_to(self.root / "other")
+            self.assertEqual(lit.main(["init", str(repo)]), 1)
+        self.assertFalse((repo / "literature").exists())
+        self.assertFalse((self.root / "res").exists())
+
+    def test_reject_partial_locators_and_markers_without_content(self) -> None:
+        source = self.root / "example.txt"
+        source.write_text("One page of evidence.")
+        _, rows = self.ingest([{"id": "a", "title": "Example", "file": str(source)}])
+        slug = rows[0]["slug"]
+        ref = f"[[{slug}]]"
+        package = self.kb / "papers" / slug
+        note = package / "paper.md"
+        run = self.kb / "runs" / "run.md"
+        with contextlib.redirect_stdout(io.StringIO()):
+            run.write_text(ref)
+            self.assertEqual(lit.main(["check", str(self.kb)]), 0)
+            run.write_text(ref + " p. 999")
+            self.assertEqual(lit.main(["check", str(self.kb)]), 1)
+            data = lit.frontmatter(note)
+            data["status"] = "read"
+            note.write_text(f"---\n{lit.yaml_document(data)}\n---\nResult {ref} p.1.")
+            for token in ("p.1 - 999", "p.1-abc", "p.1.5", "p.1–", "p.X", "p.1- 4", "p.N"):
+                run.write_text(f"{ref} {token}")
+                self.assertEqual(lit.main(["check", str(self.kb)]), 1, token)
+            run.write_text(ref + " p.1.")
+            self.assertEqual(lit.main(["check", str(self.kb)]), 0)
+            (package / "fulltext.md").write_text("<!-- page 1 -->\n")
+            self.assertEqual(lit.main(["check", str(self.kb)]), 1)
 
     def test_promotion_identifier_conflict_is_an_item_error(self) -> None:
         status, results = self.ingest([
@@ -743,7 +844,7 @@ class LitTests(unittest.TestCase):
         self.assertTrue((package / "original.md").is_file())
 
     def test_retrieved_text_does_not_keep_no_extraction_note(self) -> None:
-        with SourceServer(self.pdf.read_bytes()) as server:
+        with SourceServer() as server:
             status, results = self.ingest([{
                 "id": "R-N001", "title": "Retrieved Text", "oa_url": server + "/text.txt",
             }])
@@ -1360,7 +1461,7 @@ class LitCoreTests(unittest.TestCase):
         note_path = kb / "papers" / text_slug / "paper.md"
         note_text = note_path.read_text(encoding="utf-8")
         note_text = note_text.replace('status: "unread"', 'status: "read"').replace("status: unread", "status: read")
-        note_text = note_text.replace("<!-- unread -->", "").replace("Unread.", f"Verified claim [[{text_slug}]] p.1.")
+        note_text = note_text.split("<!-- unread -->")[0] + f"Verified claim [[{text_slug}]] p.1.\n"
         note_path.write_text(note_text, encoding="utf-8")
 
         # Synthesis citing the read paper passes check, while citing unread page fails.
