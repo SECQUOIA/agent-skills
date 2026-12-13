@@ -126,4 +126,4 @@ and requested downstream updates.
 
 | Script | Purpose | Arguments |
 |---|---|---|
-| `scripts/verify_release.py` | Verify pinned tag, release, package tree, registry, and manifest evidence offline | `--mode general\|url --project FILE --release-commit SHA --package-tree SHA --ls-remote-tags FILE --release-json FILE --manifest FILE [--repo OWNER/REPO] [--subdir DIR] [--tag TAG] [--registry-versions FILE] [--registry-package FILE] [--installed-project FILE]` |
+| `scripts/verify_release.py` | Verify pinned tag, release, package tree, registry, and manifest evidence offline | `--mode general\|url --project FILE --release-commit SHA --package-tree SHA --ls-remote-tags FILE --release-json FILE --manifest FILE --repo OWNER/REPO [--subdir DIR] [--tag TAG] [--registry-versions FILE] [--registry-package FILE] [--installed-project FILE]` |

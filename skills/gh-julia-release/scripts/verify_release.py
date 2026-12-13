@@ -8,11 +8,15 @@ import json
 from pathlib import Path
 import re
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 try:
     import tomllib  # type: ignore[import-not-found]
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
-    tomllib = None  # type: ignore[assignment]
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        tomllib = None
 
 
 SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -23,176 +27,16 @@ GITHUB_REPO_RE = re.compile(
 )
 
 
-def _strip_toml_comment(line: str) -> str:
-    in_quote: str | None = None
-    escaped = False
-    for index, ch in enumerate(line):
-        if escaped:
-            escaped = False
-            continue
-        if in_quote == '"' and ch == "\\":
-            escaped = True
-        elif in_quote is not None:
-            if ch == in_quote:
-                in_quote = None
-        elif ch in ('"', "'"):
-            in_quote = ch
-        elif ch == "#":
-            return line[:index]
-    return line
-
-
-def _parse_toml_key_path(raw: str) -> list[str]:
-    parts: list[str] = []
-    index = 0
-    length = len(raw)
-    while index < length:
-        while index < length and raw[index].isspace():
-            index += 1
-        if index >= length:
-            break
-        if raw[index] in ('"', "'"):
-            quote = raw[index]
-            index += 1
-            buf: list[str] = []
-            while index < length and raw[index] != quote:
-                if quote == '"' and raw[index] == "\\" and index + 1 < length:
-                    index += 1
-                buf.append(raw[index])
-                index += 1
-            if index >= length or raw[index] != quote:
-                raise ValueError(f"unterminated quoted TOML key: {raw!r}")
-            index += 1
-            parts.append("".join(buf))
-        else:
-            start = index
-            while index < length and raw[index] not in ". \t":
-                index += 1
-            parts.append(raw[start:index])
-        while index < length and raw[index].isspace():
-            index += 1
-        if index < length:
-            if raw[index] != ".":
-                raise ValueError(f"invalid TOML key path: {raw!r}")
-            index += 1
-    if not parts:
-        raise ValueError(f"empty TOML key path: {raw!r}")
-    return parts
-
-
-def _parse_toml_value(raw: str) -> Any:
-    value = raw.strip()
-    if not value:
-        raise ValueError("empty TOML value")
-    if value == "true":
-        return True
-    if value == "false":
-        return False
-    if value.startswith('"') and value.endswith('"'):
-        return json.loads(value)
-    if value.startswith("'") and value.endswith("'") and len(value) >= 2:
-        return value[1:-1]
-    if value.startswith("[") and value.endswith("]"):
-        inner = value[1:-1].strip()
-        if not inner:
-            return []
-        items: list[Any] = []
-        buf: list[str] = []
-        in_quote: str | None = None
-        escaped = False
-        depth = 0
-        for ch in inner:
-            if escaped:
-                buf.append(ch)
-                escaped = False
-                continue
-            if in_quote == '"' and ch == "\\":
-                buf.append(ch)
-                escaped = True
-            elif in_quote is not None:
-                buf.append(ch)
-                if ch == in_quote:
-                    in_quote = None
-            elif ch in ('"', "'"):
-                in_quote = ch
-                buf.append(ch)
-            elif ch == "[":
-                depth += 1
-                buf.append(ch)
-            elif ch == "]":
-                depth -= 1
-                buf.append(ch)
-            elif ch == "," and depth == 0:
-                piece = "".join(buf).strip()
-                if piece:
-                    items.append(_parse_toml_value(piece))
-                buf = []
-            else:
-                buf.append(ch)
-        piece = "".join(buf).strip()
-        if piece:
-            items.append(_parse_toml_value(piece))
-        return items
-    if re.fullmatch(r"[+-]?\d+", value):
-        return int(value)
-    raise ValueError(f"unsupported TOML value in fallback parser: {value!r}")
-
-
-def _fallback_loads_toml(text: str) -> dict[str, Any]:
-    root: dict[str, Any] = {}
-    current: dict[str, Any] = root
-    lines = text.splitlines()
-    index = 0
-    while index < len(lines):
-        line = _strip_toml_comment(lines[index]).strip()
-        index += 1
-        if not line:
-            continue
-        if line.startswith("[[") and line.endswith("]]"):
-            keys = _parse_toml_key_path(line[2:-2])
-            target = root
-            for key in keys[:-1]:
-                target = target.setdefault(key, {})
-            bucket = target.setdefault(keys[-1], [])
-            if not isinstance(bucket, list):
-                raise ValueError(f"TOML array-of-tables conflicts with {keys[-1]!r}")
-            entry: dict[str, Any] = {}
-            bucket.append(entry)
-            current = entry
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            keys = _parse_toml_key_path(line[1:-1])
-            target = root
-            for key in keys:
-                child = target.setdefault(key, {})
-                if not isinstance(child, dict):
-                    raise ValueError(f"TOML table conflicts with {key!r}")
-                target = child
-            current = target
-            continue
-        if "=" not in line:
-            raise ValueError(f"invalid TOML line: {line!r}")
-        lhs, rhs = line.split("=", 1)
-        rhs = rhs.strip()
-        while rhs.startswith("[") and rhs.count("[") > rhs.count("]") and index < len(lines):
-            rhs += " " + _strip_toml_comment(lines[index]).strip()
-            index += 1
-        keys = _parse_toml_key_path(lhs.strip())
-        target = current
-        for key in keys[:-1]:
-            target = target.setdefault(key, {})
-        target[keys[-1]] = _parse_toml_value(rhs)
-    return root
-
-
 def load_toml(path: Path, label: str) -> dict[str, Any]:
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise ValueError(f"cannot read {label} ({path}): {exc}") from exc
+    if tomllib is None:
+        raise ValueError("TOML support requires Python 3.11+ or tomli on Python 3.10")
     try:
-        data = tomllib.loads(raw) if tomllib is not None else _fallback_loads_toml(raw)
-    except Exception as exc:
+        data = tomllib.loads(raw)
+    except ValueError as exc:
         raise ValueError(f"invalid TOML in {label} ({path}): {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{label} must decode to a TOML table")
@@ -288,15 +132,11 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
     else:
         if args.registry_versions is not None or args.registry_package is not None:
             raise ValueError("--registry-versions and --registry-package are only valid with --mode general")
-        if not args.repo:
-            raise ValueError("--repo is required for --mode url")
-    if args.registry_package is not None and not args.repo:
-        raise ValueError("--repo is required when --registry-package is supplied")
 
     release_commit = normalize_sha1(args.release_commit, "--release-commit")
     package_tree = normalize_sha1(args.package_tree, "--package-tree")
     subdir = normalize_subdir(args.subdir)
-    expected_repo = normalize_repo(args.repo, "--repo") if args.repo else None
+    expected_repo = normalize_repo(args.repo, "--repo")
 
     project = load_toml(args.project, "--project")
     name = project.get("name")
@@ -366,6 +206,17 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
     target_commitish = release_doc.get("targetCommitish", release_doc.get("target_commitish"))
     if not isinstance(release_tag, str) or not isinstance(is_draft, bool) or not isinstance(is_prerelease, bool):
         raise ValueError("--release-json must contain tagName/tag_name (str), isDraft/draft (bool), and isPrerelease/prerelease (bool)")
+    # The CLI provides url. REST supplies an API url and a separate html_url.
+    release_url = release_doc.get("html_url", release_doc.get("url"))
+    if not isinstance(release_url, str) or not release_url:
+        raise ValueError("--release-json must include the release page URL (url or html_url)")
+    page = urlsplit(release_url)
+    parts = page.path.strip("/").split("/", 4)
+    if (page.scheme != "https" or page.netloc.lower() != "github.com"
+            or len(parts) != 5 or parts[2:4] != ["releases", "tag"]
+            or "/".join(parts[:2]).lower() != expected_repo or unquote(parts[4]) != tag):
+        fail("release_url_mismatch", "Release URL must match the verified GitHub repository and tag",
+             f"https://github.com/{expected_repo}/releases/tag/{tag}")
     if release_tag != tag:
         fail("release_tag_mismatch", "GitHub release tagName does not equal expected tag", tag, release_tag)
     if is_draft:
@@ -422,6 +273,8 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
         fail("manifest_entry_ambiguous", f"Manifest.toml has multiple entries for {name} ({uuid})", 1, len(matches))
     else:
         entry = matches[0]
+        if args.mode == "general" and entry.get("pinned", False) is not False:
+            fail("manifest_pinned", "General verification requires unpinned by-name resolution")
         if "path" in entry:
             fail("manifest_dev_path_override", "Manifest.toml uses a local path override instead of a release install", None, entry["path"])
         if entry.get("version") != version:
@@ -499,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ls-remote-tags", type=Path, required=True, help="saved `git ls-remote --tags origin` output")
     parser.add_argument("--release-json", type=Path, required=True, help="saved GitHub release JSON")
     parser.add_argument("--manifest", type=Path, required=True, help="fresh-depot installed Manifest.toml")
-    parser.add_argument("--repo", help="GitHub OWNER/REPO or URL (required for url mode and --registry-package)")
+    parser.add_argument("--repo", required=True, help="verified GitHub OWNER/REPO or URL")
     parser.add_argument("--subdir", help="monorepo package subdirectory relative to repository root")
     parser.add_argument("--tag", help="expected release tag (default: v<Project.toml.version>)")
     parser.add_argument("--registry-versions", type=Path, help="General registry Versions.toml (required for general mode)")

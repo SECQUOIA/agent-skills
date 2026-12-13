@@ -1990,6 +1990,7 @@
           ],
           "release": {
             "tagName": "SubPkg-v0.4.0",
+            "url": "https://github.com/ExampleOrg/MonoSuite.jl/releases/tag/SubPkg-v0.4.0",
             "targetCommitish": "main",
             "isDraft": false,
             "isPrerelease": false

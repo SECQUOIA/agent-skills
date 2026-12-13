@@ -114,6 +114,7 @@ class JuliaReleaseVerifyTests(unittest.TestCase):
         release_file = scratch / "release.json"
         release_file.write_text(json.dumps({
             "tagName": tag_name,
+            "url": f"https://github.com/ExampleOrg/{name}.jl/releases/tag/{tag_name}",
             "targetCommitish": "main",
             "isDraft": False,
             "isPrerelease": "-" in version,
@@ -236,7 +237,7 @@ class JuliaReleaseVerifyTests(unittest.TestCase):
         inst_proj.write_text(f'[deps]\nSubPkg = "{PKG_UUID}"\n[compat]\nSubPkg = "0.4.0"\n', encoding="utf-8")
 
         rc, report, _ = self._run_cli(
-            "--mode", "general",
+            "--mode", "general", "--repo", f"ExampleOrg/{fx['name']}.jl",
             "--project", str(fx["proj_file"]),
             "--release-commit", str(fx["commit"]),
             "--package-tree", str(fx["pkg_tree"]),
@@ -269,7 +270,7 @@ class JuliaReleaseVerifyTests(unittest.TestCase):
             '[[deps.TagTrap]]\n'
             f'git-tree-sha1 = "{fx["pkg_tree"]}"\n'
             'repo-rev = "v1.0.0"\n'
-            'repo-url = "https://github.com/org/TagTrap.jl"\n'
+            'repo-url = "https://github.com/ExampleOrg/TagTrap.jl"\n'
             f'uuid = "{PKG_UUID}"\n'
             'version = "1.0.0"\n',
             encoding="utf-8",
@@ -278,7 +279,7 @@ class JuliaReleaseVerifyTests(unittest.TestCase):
         # even though release.json has targetCommitish = "main".
         rc, report, _ = self._run_cli(
             "--mode", "url",
-            "--repo", "org/TagTrap.jl",
+            "--repo", "ExampleOrg/TagTrap.jl",
             "--project", str(fx["proj_file"]),
             "--release-commit", tag_obj_sha,
             "--package-tree", str(fx["pkg_tree"]),
@@ -294,6 +295,7 @@ class JuliaReleaseVerifyTests(unittest.TestCase):
         fx = self._build_git_fixture(version="1.0.0", name="UrlBad", tag="v1.0.0", annotated=False)
         scratch: Path = fx["scratch"]  # type: ignore[assignment]
         Path(fx["release_file"]).write_text(json.dumps({  # type: ignore[arg-type]
+            "url": "https://github.com/org/UrlBad.jl/releases/tag/v1.0.0",
             "tagName": "v1.0.0",
             "targetCommitish": "main",
             "isDraft": True,
@@ -333,6 +335,7 @@ class JuliaReleaseVerifyTests(unittest.TestCase):
         versions_file = scratch / "Versions.toml"
         versions_file.write_text(f'["1.0.0"]\ngit-tree-sha1 = "{fx["pkg_tree"]}"\nyanked = true\n', encoding="utf-8")
         Path(fx["release_file"]).write_text(json.dumps({  # type: ignore[arg-type]
+            "url": "https://github.com/ExampleOrg/UrlBad.jl/releases/tag/v1.0.0",
             "tagName": "v1.0.0", "targetCommitish": "main", "isDraft": False, "isPrerelease": False,
         }), encoding="utf-8")
         v1_manifest = scratch / "ManifestV1.toml"
@@ -348,7 +351,7 @@ class JuliaReleaseVerifyTests(unittest.TestCase):
             encoding="utf-8",
         )
         rc2, report2, _ = self._run_cli(
-            "--mode", "general",
+            "--mode", "general", "--repo", f"ExampleOrg/{fx['name']}.jl",
             "--project", str(fx["proj_file"]),
             "--release-commit", str(fx["commit"]),
             "--package-tree", str(fx["pkg_tree"]),
@@ -361,7 +364,39 @@ class JuliaReleaseVerifyTests(unittest.TestCase):
         assert report2 is not None
         self.assertEqual({m["code"] for m in report2["mismatches"]}, {"registry_version_yanked"})  # type: ignore[index]
 
-    def test_fallback_toml_parser_and_malformed_inputs_exit_2(self) -> None:
+    def test_general_rejects_pin_or_unverified_origin_independently(self):
+        fx = self._build_git_fixture()
+        tag = fx["tag"]
+        versions = self.root / "Versions.toml"
+        versions.write_text(f'["1.2.3"]\ngit-tree-sha1 = "{fx["pkg_tree"]}"\n')
+        manifest = self.root / "Manifest.toml"
+        release = fx["release_file"]
+        doc = json.loads(release.read_text())
+        correct = doc.pop("url")
+        for url, pinned, expected, problem in (
+            (correct, False, 0, None),
+            (correct, True, 1, "manifest_pinned"),
+            (correct.replace("ExampleOrg", "Other"), False, 1, "release_url_mismatch"),
+            (correct.replace(tag, "v9.9.9"), False, 1, "release_url_mismatch"),
+            (None, False, 2, None),
+        ):
+            with self.subTest(url=url, pinned=pinned):
+                release.write_text(json.dumps(dict(doc, html_url=url)))
+                manifest.write_text(f'manifest_format = "2.0"\n[[deps.DemoPkg]]\nuuid="{PKG_UUID}"\nversion="1.2.3"\n'
+                                    f'git-tree-sha1="{fx["pkg_tree"]}"\npinned={str(pinned).lower()}\n'
+                                    '[deps.DemoPkg.extensions]\nDemoExt = "Other"\n')
+                rc, report, error = self._run_cli(
+                    "--mode", "general", "--repo", "exampleorg/DemoPkg.jl",
+                    "--project", str(fx["proj_file"]), "--release-commit", fx["commit"],
+                    "--package-tree", fx["pkg_tree"], "--ls-remote-tags", str(fx["tags_file"]),
+                    "--release-json", str(release), "--registry-versions", str(versions),
+                    "--manifest", str(manifest),
+                )
+                self.assertEqual(rc, expected, error or str(report))
+                if problem:
+                    self.assertEqual([m["code"] for m in report["mismatches"]], [problem])
+
+    def test_toml_parser_and_malformed_inputs_exit_2(self) -> None:
         sample = (
             'manifest_format = "2.0" # comment\n'
             '["1.2.3"]\n'
@@ -371,7 +406,10 @@ class JuliaReleaseVerifyTests(unittest.TestCase):
             '[[deps.Demo]]\n'
             f'uuid = "{PKG_UUID}"\n'
         )
-        parsed = vr._fallback_loads_toml(sample)
+        fixture = self.root / "sample.toml"
+        fixture.write_text(sample + '[deps.Demo.extensions]\nExtraExt = "Extra"\n')
+        parsed = vr.load_toml(fixture, "manifest")
+        self.assertEqual(parsed["deps"]["Demo"][0]["extensions"]["ExtraExt"], "Extra")
         self.assertEqual(parsed["manifest_format"], "2.0")
         self.assertEqual(parsed["1.2.3"]["yanked"], False)
         self.assertEqual(parsed["1.2.3"]["deps"], ["A", "B"])
@@ -383,7 +421,7 @@ class JuliaReleaseVerifyTests(unittest.TestCase):
         manifest_file.write_text('manifest_format = "2.0"\n[deps]\n', encoding="utf-8")
 
         for extra in (
-            ["--mode", "general"],  # missing --registry-versions
+            ["--mode", "general", "--repo", "o/r"],  # missing --registry-versions
             ["--mode", "url", "--repo", "o/r", "--subdir", "../escape"],  # unsafe subdir
             ["--mode", "url", "--repo", "o/r", "--release-commit", "not-a-sha"],  # bad sha
         ):

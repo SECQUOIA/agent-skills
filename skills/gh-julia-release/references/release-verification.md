@@ -4,20 +4,24 @@ Read from [Verify the user installation](../SKILL.md#verify-the-user-installatio
 
 ## Capture pinned inputs
 
-Save the live evidence into a unique scratch directory outside the repository:
+Use Python 3.11+ or install `tomli` on Python 3.10. Save the live evidence into a unique scratch directory outside the repository. Use the package's own project file and tree at the same verified commit. Confirm that the Git remote matches `--repo`.
 
 ```bash
-# 1. Verified commit and package tree (use <COMMIT>:<SUBDIR> for monorepos)
-git show <COMMIT>:Project.toml > "$SCRATCH/Project.toml"
-PACKAGE_TREE="$(git rev-parse <COMMIT>^{tree})"        # standalone
-# PACKAGE_TREE="$(git rev-parse <COMMIT>:<SUBDIR>)"    # monorepo
+# 1. Set COMMIT to the verified release SHA. Set SUBDIR only for a nested package.
+if [ -n "$SUBDIR" ]; then
+  git show "$COMMIT:$SUBDIR/Project.toml" > "$SCRATCH/Project.toml"
+  PACKAGE_TREE="$(git rev-parse "$COMMIT:$SUBDIR")"
+else
+  git show "$COMMIT:Project.toml" > "$SCRATCH/Project.toml"
+  PACKAGE_TREE="$(git rev-parse "$COMMIT^{tree}")"
+fi
 
 # 2. Remote tag refs (both direct and peeled ^{})
 git ls-remote --tags origin "refs/tags/<TAG>" "refs/tags/<TAG>^{}" > "$SCRATCH/tags.txt"
 
 # 3. GitHub release JSON
 gh release view "<TAG>" --repo OWNER/REPO \
-  --json tagName,targetCommitish,isDraft,isPrerelease > "$SCRATCH/release.json"
+  --json url,tagName,targetCommitish,isDraft,isPrerelease > "$SCRATCH/release.json"
 ```
 
 For **General** releases, also save the package's `Versions.toml` (and optionally `Package.toml`) from the updated fresh depot's General registry (for example, `$DEPOT/registries/General/...`) or the merged registry commit, plus the fresh environment's `Manifest.toml` (and `Project.toml`).
@@ -56,5 +60,7 @@ python3 -B <skill>/scripts/verify_release.py \
   --release-json "$SCRATCH/release.json" \
   --manifest "$FRESH_ENV/Manifest.toml"
 ```
+
+For General, keep the fresh environment unpinned and retain the by-name install command and successful import as separate evidence. Recapture older release snapshots that lack a release page URL.
 
 Exit `0` confirms tag, release, tree, and manifest agreement; exit `1` reports structured mismatches; exit `2` reports missing or malformed inputs. This helper never performs network calls or replaces live fresh-depot installation, `using Package`, propagation, CI, or Zenodo verification.
