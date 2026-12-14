@@ -2,9 +2,9 @@
 """Read-only deterministic LaTeX manuscript auditor for the paper-writing skill.
 
 Checks:
-- Every figure and table label is cited from the manuscript.
+- Supplementary displays are cited in the main body. Other displays have a citation.
 - Every section/subsection label in the appendix or supplement is cited from the main body.
-- No repository paths, shard-count trivia, unresolved \\todo/\\pending markers, or prose em-dashes.
+- No repository paths, commit hashes, shard-count trivia, unresolved \\todo/\\pending markers, or prose em-dashes.
 - Working mode: every archived author comment (`% \\<author>{...}`) has an immediate disposition
   line (`% Addressed:`, `% Pending`, `% Decision needed`, or `% Declined:`).
 - Submission mode: reject unresolved inputs, archived author comments and disposition lines.
@@ -29,8 +29,8 @@ PATH_MACRO_RE = re.compile(r"\\[A-Za-z@]+(?:\{\})?")
 LABEL_RE = re.compile(r"\\label\{([^}]+)\}")
 REF_RE = re.compile(r"\\(?:[Cc]ref|ref|eqref|autoref|pageref|hyperref\[)\{?([^}\]]+)\}?")
 SEC_START_RE = re.compile(r"\\(?:section|subsection|subsubsection)\*?\{")
-ENV_BEGIN_RE = re.compile(r"\\begin\{(figure|table)\*?\}")
-ENV_END_RE = re.compile(r"\\end\{(figure|table)\*?\}")
+ENV_BEGIN_RE = re.compile(r"\\begin\{(figure|table|longtable)\*?\}")
+ENV_END_RE = re.compile(r"\\end\{(figure|table|longtable)\*?\}")
 APPENDIX_RE = re.compile(r"\\appendix\b")
 AUTHOR_COMMENT_RE = re.compile(r"^\s*%\s*\\([a-zA-Z]{2,20})\{")
 DISPOSITION_RE = re.compile(
@@ -65,7 +65,19 @@ NON_AUTHOR_MACROS = {
     "footnote",
 }
 REPO_PATH_RE = re.compile(
-    r"(?:paper/data/|results/audit_archives/|scripts/[A-Za-z0-9_.-]+\.(?:py|jl|sh)|\.tar\.gz\b)"
+    r"(?<![\w/])(?:\.{1,2}|paper|data|results|outputs?|scripts?|src|artifacts?|"
+    r"benchmarks?|experiments?|runs?|logs?|figures?|tables?|generated|configs?)/[\w./-]+"
+    r"|(?<![\w/])[\w.-]+/(?:[\w.-]+/)+[\w.-]+\.[a-zA-Z0-9]+\b"
+    r"|(?<![\w/])[\w.-]+/[\w.-]+\.(?:csv|tsv|jsonl?|parquet|py|sh|tex|pdf)\b|\.tar\.gz\b"
+)
+COMMIT_HASH_RE = re.compile(r"(?<![\w\\])[0-9a-fA-F]{7,40}(?!\w)")
+REVISION_PREFIX_RE = re.compile(r"\b(?:commit|revision|sha|tree)[\s~:]*(?:\\texttt\{)?$", re.I)
+# Skip non-printing arguments. In particular, keep the second (visible) argument
+# of \href, and keep prose inside formatting commands and captions.
+NON_PROSE_RE = re.compile(
+    r"\\(?:href|url|nolinkurl|includegraphics\*?|label|[Cc]ref|ref|eqref|autoref|pageref|cite\w*)"
+    r"\s*(?:\[[^\]]*\]\s*)*\{(?:[^{}]|\{[^{}]*\})*\}"
+    r"|\\hyperref\[[^\]]*\]|(?:https?|ftp)://[^\s{}]+"
 )
 SHARD_RE = re.compile(r"\b\d+\s+(?:fresh\s+|independent\s+|verified\s+|concurrent\s+)*shards?\b", re.I)
 PENDING_RE = re.compile(r"\\(?:todo|pending)\{")
@@ -146,8 +158,9 @@ def expand_tex(
                 continue
             lineno += code.count("\n", offset, match.start())
             offset = match.start()
-            out.extend((path, i + 1, lines[i]) for i in range(emitted, lineno))
-            emitted = lineno
+            last_line = lineno + match.group().count("\n")
+            out.extend((path, i + 1, lines[i]) for i in range(emitted, last_line))
+            emitted = last_line
             target = (match["target"] or match["bare"] or "").strip()
             child = resolve_input_path(root_path.parent, target, child_dir=path.parent, macros=macros)
             if child is None or child in active:
@@ -180,123 +193,71 @@ def audit_document(
 ) -> dict:
     scanned: set[Path] = set()
     unresolved: list[dict] = []
-    lines = expand_tex(main_path, scanned, unresolved_inputs=unresolved)
     issues: list[dict] = []
-
-    main_code_parts: list[str] = []
-    back_code_parts: list[str] = []
-    in_back_matter = False
-    in_float: str | None = None
-    float_labels: list[tuple[str, str, str, int]] = []
+    all_lines: list[tuple[Path, int, str]] = []
+    main_refs: set[str] = set()
+    all_refs: set[str] = set()
+    float_labels: list[tuple[str, str, str, int, bool]] = []
     back_section_labels: list[tuple[str, str, int]] = []
-    pending_section = False
 
-    for path, lineno, raw_line in lines:
-        code = strip_comment(raw_line)
-        if APPENDIX_RE.search(code):
-            in_back_matter = True
+    def blank(match: re.Match) -> str:
+        # Mask multiline arguments without shifting the source locations below.
+        return " " + "\n" * match.group().count("\n")
 
-        if in_back_matter:
-            back_code_parts.append(code)
-        else:
-            main_code_parts.append(code)
-
-        if ENV_BEGIN_RE.search(code):
-            in_float = ENV_BEGIN_RE.search(code).group(1)
-        if SEC_START_RE.search(code):
-            pending_section = True
-
-        for lbl_match in LABEL_RE.finditer(code):
-            lbl = lbl_match.group(1).strip()
-            if in_float is not None:
-                float_labels.append((lbl, in_float, str(path), lineno))
-            elif in_back_matter and pending_section:
-                back_section_labels.append((lbl, str(path), lineno))
-                pending_section = False
-            elif pending_section:
-                pending_section = False
-
-        if ENV_END_RE.search(code):
-            in_float = None
-
-        # Prose / hygiene checks on non-comment code
-        if REPO_PATH_RE.search(code):
-            issues.append({
-                "check": "repo_path",
-                "file": str(path),
-                "line": lineno,
-                "detail": REPO_PATH_RE.search(code).group(0),
-            })
-        if SHARD_RE.search(code):
-            issues.append({
-                "check": "shard_trivia",
-                "file": str(path),
-                "line": lineno,
-                "detail": SHARD_RE.search(code).group(0),
-            })
-        if PENDING_RE.search(code):
-            issues.append({
-                "check": "unresolved_marker",
-                "file": str(path),
-                "line": lineno,
-                "detail": code.strip()[:120],
-            })
-        if PROSE_EMDASH_RE.search(code):
-            issues.append({
-                "check": "em_dash",
-                "file": str(path),
-                "line": lineno,
-                "detail": code.strip()[:120],
-            })
-
-    # Optional separate supplement files
-    supp_lines_all: list[tuple[Path, int, str]] = []
-    for sp in supplement_paths or []:
-        slines = expand_tex(sp, scanned, unresolved_inputs=unresolved)
-        supp_lines_all.extend(slines)
+    for index, document in enumerate([main_path, *(supplement_paths or [])]):
+        is_supplement = index > 0
+        in_back_matter = is_supplement
         pending_section = False
         in_float = None
-        for path, lineno, raw_line in slines:
-            code = strip_comment(raw_line)
-            back_code_parts.append(code)
-            if ENV_BEGIN_RE.search(code):
-                in_float = ENV_BEGIN_RE.search(code).group(1)
-            if SEC_START_RE.search(code):
+        lines = expand_tex(document, scanned, unresolved_inputs=unresolved)
+        all_lines.extend(lines)
+        code = SOURCE_RE.sub(blank, "\n".join(strip_comment(raw) for _, _, raw in lines))
+        prose = NON_PROSE_RE.sub(blank, code).replace(r"\_", "_")
+        if not is_supplement:
+            main_refs.update(extract_refs(APPENDIX_RE.split(code, maxsplit=1)[0]))
+        all_refs.update(extract_refs(code))
+
+        for (path, lineno, _), source, visible in zip(lines, code.split("\n"), prose.split("\n")):
+            if APPENDIX_RE.search(source):
+                in_back_matter = True
+            if begin := ENV_BEGIN_RE.search(source):
+                in_float = begin.group(1)
+            if SEC_START_RE.search(source):
                 pending_section = True
-            for lbl_match in LABEL_RE.finditer(code):
-                lbl = lbl_match.group(1).strip()
-                if in_float is not None:
-                    float_labels.append((lbl, in_float, str(path), lineno))
+            for label in LABEL_RE.findall(source):
+                if in_float:
+                    float_labels.append((label.strip(), in_float, str(path), lineno, is_supplement))
                 elif pending_section:
-                    back_section_labels.append((lbl, str(path), lineno))
+                    if in_back_matter:
+                        back_section_labels.append((label.strip(), str(path), lineno))
                     pending_section = False
-            if ENV_END_RE.search(code):
+            if ENV_END_RE.search(source):
                 in_float = None
-            if PENDING_RE.search(code):
-                issues.append({
-                    "check": "unresolved_marker",
-                    "file": str(path),
-                    "line": lineno,
-                    "detail": code.strip()[:120],
-                })
-            if PROSE_EMDASH_RE.search(code):
-                issues.append({
-                    "check": "em_dash",
-                    "file": str(path),
-                    "line": lineno,
-                    "detail": code.strip()[:120],
-                })
 
-    main_refs = extract_refs("\n".join(main_code_parts))
-    all_refs = main_refs | extract_refs("\n".join(back_code_parts))
+            for check, pattern in (("repo_path", REPO_PATH_RE), ("shard_trivia", SHARD_RE),
+                                   ("commit_hash", COMMIT_HASH_RE)):
+                for match in pattern.finditer(visible):
+                    # Ordinary decimal counts and DOI suffixes are not evidence of a commit.
+                    if (check == "commit_hash" and match.group().isdecimal()
+                            and not REVISION_PREFIX_RE.search(visible[:match.start()])):
+                        continue
+                    issues.append({
+                        "check": check, "file": str(path), "line": lineno, "detail": match.group(),
+                    })
+            for check, pattern in (("unresolved_marker", PENDING_RE), ("em_dash", PROSE_EMDASH_RE)):
+                if pattern.search(source):
+                    issues.append({
+                        "check": check, "file": str(path), "line": lineno, "detail": source.strip()[:120],
+                    })
 
-    for lbl, kind, fpath, lineno in float_labels:
-        if lbl not in all_refs:
+    for lbl, kind, fpath, lineno, is_supplement in float_labels:
+        if lbl not in (main_refs if is_supplement else all_refs):
+            reason = "not cited from main body" if is_supplement else "never cited"
             issues.append({
                 "check": "uncited_float",
                 "file": fpath,
                 "line": lineno,
-                "detail": f"{kind} label '{lbl}' is never cited",
+                "detail": f"{kind} label '{lbl}' is {reason}",
             })
 
     for lbl, fpath, lineno in back_section_labels:
@@ -309,7 +270,6 @@ def audit_document(
             })
 
     # Comment archival / stripping checks across all expanded files
-    all_lines = lines + supp_lines_all
     author_comments_found = 0
     idx = 0
     while idx < len(all_lines):

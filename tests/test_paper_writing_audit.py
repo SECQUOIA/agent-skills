@@ -104,6 +104,72 @@ class PaperWritingAuditTests(unittest.TestCase):
             {"file": str(cycle), "line": 1, "target": "main"}
         ])
 
+    def test_only_visible_hashes_in_prose_and_captions_are_flagged(self) -> None:
+        main = self.source("main.tex", r"""\newcommand{\Revision}{aa99112}
+\label{fig:fedbeef} See \ref{fig:fedbeef}.
+% This comment mentions deadbeef.
+\href{https://example.org/commit/deadbeef}{project} and \url{https://example.org/abcdef0}
+See https://example.org/commit/ab987654 and DOI 10.1234/zenodo.12345678.
+Version 12ab45 is short. The identifier abcdef0123456789abcdef0123456789abcdef012 is long.
+\caption{Release \texttt{2FaB001} and tree \texttt{deadbeef}.}
+\href{https://example.org/f00d123}{abcdef0123456789abcdef0123456789abcdef01}
+\href{archive/
+abc4567}{commit \texttt{1234567}} on 12345678 instances.
+""")
+        report = _load_module().audit_document(main)
+        self.assertEqual([(i["check"], i["line"], i["detail"]) for i in report["issues"]], [
+            ("commit_hash", 7, "2FaB001"),
+            ("commit_hash", 7, "deadbeef"),
+            ("commit_hash", 8, "abcdef0123456789abcdef0123456789abcdef01"),
+            ("commit_hash", 10, "1234567"),
+        ])
+
+    def test_repository_path_check_skips_typesetting_and_url_arguments(self) -> None:
+        main = self.source("main.tex", r"""\input{data/traces}
+\includegraphics[width=\linewidth]{results/figures/abcdef1.pdf}
+\href{https://example.com/scripts/plot.py}{implementation}
+The files are in \texttt{results/another\_study/output.csv}.
+Inspect \texttt{src/analysis/load.jl}.
+The input is \texttt{custom/traces.csv}.
+""")
+        self.source("data/traces.tex", "Results.")
+        report = _load_module().audit_document(main)
+        self.assertEqual([(i["check"], i["line"]) for i in report["issues"]],
+                         [("repo_path", 4), ("repo_path", 5), ("repo_path", 6)])
+
+    def test_supplement_gets_same_prose_checks_as_manuscript(self) -> None:
+        main = self.source("main.tex", "Main.")
+        supp = self.source("supplement.tex", r"""\input{generated/data}
+% \texttt{scripts/private.py} 42 shards deadbeef
+""")
+        child = self.source("generated/data.tex", r"""\texttt{outputs/baselines/run.csv}
+We launched 12 independent shards.
+\caption{Revision \texttt{9ac4f00}.}
+""")
+        report = _load_module().audit_document(main, supplement_paths=[supp])
+        self.assertEqual([(i["check"], i["file"], i["line"]) for i in report["issues"]], [
+            ("repo_path", str(child), 1),
+            ("shard_trivia", str(child), 2),
+            ("commit_hash", str(child), 3),
+        ])
+
+    def test_supplement_self_citations_and_appendix_do_not_replace_main_citations(self) -> None:
+        main = self.source("main.tex", r"\appendix" + "\n" + r"See \ref{tab:catalog}.")
+        supp = self.source("extra.tex", r"""See \Cref{tab:catalog,fig:map,tab:local}.
+\begin{longtable}{lr}
+\caption{Catalog.}\label{tab:catalog}\\
+\end{longtable}
+\begin{figure*}\label{fig:map}\end{figure*}
+\begin{table}\label{tab:local}\end{table}
+""")
+        audit = _load_module()
+        report = audit.audit_document(main, supplement_paths=[supp])
+        self.assertEqual(report["float_labels"], 3)
+        self.assertEqual([(i["check"], i["line"]) for i in report["issues"]],
+                         [("uncited_float", n) for n in (3, 5, 6)])
+        main.write_text(r"See \Cref{tab:catalog,fig:map,tab:local}.", encoding="utf-8")
+        self.assertTrue(audit.audit_document(main, supplement_paths=[supp])["ok"])
+
     def test_clean_working_and_submission_manuscript(self) -> None:
         audit = _load_module()
         supp = self.root / "supplement.tex"
