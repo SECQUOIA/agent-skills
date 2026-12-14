@@ -99,3 +99,94 @@ class PaperWritingAuditTests(unittest.TestCase):
             "uncited_float",
             "uncited_back_matter_section",
         }, checks)
+
+
+BUILD_REVIEW_SCRIPT_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "skills"
+    / "paper-writing"
+    / "scripts"
+    / "build_review_pdf.py"
+)
+
+
+def _load_review_builder():
+    spec = importlib.util.spec_from_file_location(
+        "paper_writing_build_review_pdf", BUILD_REVIEW_SCRIPT_PATH
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PaperWritingReviewBuilderTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def test_transforms_archived_comments_and_escapes_tex_specials(self) -> None:
+        builder = _load_review_builder()
+        source = (
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "\\maketitle\n"
+            "% \\section{Old heading}\n"
+            "% \\david{D01: Check 83\\% vs 50% and x_B -> Q_r ($10)?}\n"
+            "% Addressed: Fixed x_B -> Q_r at 83\\% and $10.\n"
+            "% \\alice{Verify table #2.}\n"
+            "% Pending (Alice): Waiting on run #2.\n"
+            "Body text.\n"
+            "\\end{document}\n"
+        )
+        rendered, count = builder.transform_tex_source(source, is_root=True)
+        self.assertEqual(count, 2)
+        self.assertTrue(rendered.startswith("\\def\\SHOWCOMMENTS{}\n"))
+        self.assertIn("\\providecommand{\\reviewnote}[4]", rendered)
+        self.assertIn("% \\section{Old heading}", rendered)
+        self.assertIn(
+            "\\reviewnote{David}{D01: Check 83\\% vs 50\\% and x\\_B $\\to$ Q\\_r (\\$10)?}"
+            "{Addressed}{Fixed x\\_B $\\to$ Q\\_r at 83\\% and \\$10.}",
+            rendered,
+        )
+        self.assertIn(
+            "\\reviewnotepending{Alice}{Verify table \\#2.}"
+            "{Pending (Alice)}{Waiting on run \\#2.}",
+            rendered,
+        )
+        self.assertIn("\\reviewbanner{", rendered)
+
+    def test_stages_child_inputs_without_modifying_canonical_source(self) -> None:
+        builder = _load_review_builder()
+        sec_dir = self.root / "sections"
+        sec_dir.mkdir()
+        child = sec_dir / "intro.tex"
+        child_original = (
+            "% \\david{Tighten opening.}\n"
+            "% Addressed: Tightened opening paragraph.\n"
+            "Intro prose.\n"
+        )
+        child.write_text(child_original, encoding="utf-8")
+        main = self.root / "main.tex"
+        main_original = (
+            "\\documentclass{article}\n"
+            "\\newcommand{\\reviewnote}[4]{}\n"
+            "\\begin{document}\n"
+            "\\input{sections/intro}\n"
+            "\\end{document}\n"
+        )
+        main.write_text(main_original, encoding="utf-8")
+
+        stage_dir = self.root / "stage"
+        staged_main, count, files_transformed = builder.stage_review_tree(main, stage_dir)
+        self.assertEqual(count, 1)
+        self.assertEqual(files_transformed, 2)
+        self.assertNotIn("\\providecommand{\\reviewnote}", staged_main.read_text(encoding="utf-8"))
+        self.assertIn(
+            "\\reviewnote{David}{Tighten opening.}{Addressed}{Tightened opening paragraph.}",
+            (stage_dir / "sections" / "intro.tex").read_text(encoding="utf-8"),
+        )
+        # Canonical sources stay untouched.
+        self.assertEqual(main.read_text(encoding="utf-8"), main_original)
+        self.assertEqual(child.read_text(encoding="utf-8"), child_original)
