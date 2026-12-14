@@ -83,7 +83,7 @@ the assumptions in this plan.`
     ```text
     /paper-writing Revise Section 4 to present the final method and benchmark results clearly for Mathematical Programming, keeping development history out and checking every number against results/summary.csv.
     ```
-    Applies shared defaults for argument structure, positive scope framing, citation verification, mathematical exposition (`references/math-and-experiments.md`), and prose cleanup (`references/prose.md`), while yielding to user instructions, any active personal author-voice skill, and venue guidelines.
+    Applies shared defaults for argument structure, positive scope framing, citation verification, mathematical exposition (`references/math-and-experiments.md`), overview figure design (`references/overview-figure.md`), and prose cleanup (`references/prose.md`), while yielding to user instructions, any active personal author-voice skill, and venue guidelines.
 
 - **`remote-runs`** *(CPU/GPU experiments on external servers such as Dantzig)*:
   - Prepare or launch with explicit resource caps:
