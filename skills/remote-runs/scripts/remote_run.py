@@ -385,13 +385,21 @@ def select_resources(args, used, deadline=None):
     return selected, sorted(physical | gpu_ids), cpu_probe, gpu_probe
 
 
-def reserve(args, path, config, owner, run_id, nonce, cancel):
-    start = time.monotonic()
-    deadline = start + args.wait
+def move_record(source, destination):
+    """Move between a resource claim and a waiting run ID under the admission gate."""
+    os.rename(source, destination)
+    directory_sync(destination.parent)
+    directory_sync(source.parent)
+
+
+def reserve(args, path, config, owner, run_id, nonce, cancel, deadline, *, retry=False):
+    waiting = path / (run_id + ".waiting")
     last_error = "resources unavailable"
     while True:
         if cancel[0] is not None:
             raise RunError("admission cancelled before command startup")
+        if args.wait > 0 and time.monotonic() >= deadline:
+            raise BusyError(last_error)
         try:
             with admission_gate(path, deadline, cancel=cancel):
                 _, current_config = namespace(path)
@@ -399,6 +407,12 @@ def reserve(args, path, config, owner, run_id, nonce, cancel):
                     raise RunError("namespace configuration changed while awaiting admission; verify the new configuration before retrying")
                 claims = claims_in(path, config)
                 if any(item["run_id"] == run_id for item in claims) or (path / "finished" / (run_id + ".json")).exists():
+                    raise RunError("run ID already exists; use a fresh run ID")
+                if retry:
+                    previous = validate_claim(read_json(waiting), config, run_id)
+                    if previous["nonce"] != nonce or not same_identity(previous["owner"], owner):
+                        raise RunError("waiting run identity changed; refusing readmission")
+                elif waiting.exists():
                     raise RunError("run ID already exists; use a fresh run ID")
                 if sum(item["memory_mib"] for item in claims) + args.memory_mib > config["memory_budget_mib"]:
                     raise BusyError("declared memory reservation budget is exhausted")
@@ -420,7 +434,10 @@ def reserve(args, path, config, owner, run_id, nonce, cancel):
                          "run_dir": str(args.run_dir), "kill_grace": args.kill_grace,
                          "created_utc": utc_now()}
                 validate_claim(claim, config, run_id)
-                atomic_json(path / "claims" / (run_id + ".json"), claim, config["file_mode"])
+                active = path / "claims" / (run_id + ".json")
+                atomic_json(waiting if retry else active, claim, config["file_mode"])
+                if retry:
+                    move_record(waiting, active)
                 return claim, {"cpu": cpu_probe, "gpu": gpu_probe,
                                "mem_available_bytes": available_bytes}
         except BusyError as exc:
@@ -643,14 +660,22 @@ def verify_memory(args, pid):
     return limits
 
 
-def finish_claim(path, config, claim, terminal):
+def release_claim(path, config, claim, terminal, *, retry=False):
     if not terminal.get("quiescent"):
         raise RunError("cannot release a reservation without kernel quiescence proof")
     with admission_gate(path, time.monotonic() + 30):
-        claim_path = path / "claims" / (claim["run_id"] + ".json")
+        waiting = path / (claim["run_id"] + ".waiting")
+        claim_path = path / "claims" / (claim["run_id"] + ".json") if terminal["allocation_present"] else waiting
         existing = validate_claim(read_json(claim_path), config, claim["run_id"])
         if existing["nonce"] != claim["nonce"] or not same_identity(existing["owner"], claim["owner"]):
             raise RunError("reservation identity changed; refusing release")
+        if retry:
+            # A waiting ID excludes duplicate invocations but holds no CPU, GPU
+            # or memory. Never publish a terminal receipt for a parked worker.
+            if waiting.exists():
+                raise RunError("waiting run ID already exists; refusing release")
+            move_record(claim_path, waiting)
+            return
         summary = {key: terminal[key] for key in ("version", "run_id", "nonce", "host_id", "boot_id",
                                                   "owner", "quiescent", "state", "exit_code", "finished_utc")}
         summary.update({"allocation_present": False, "run_dir": claim["run_dir"],
@@ -660,7 +685,7 @@ def finish_claim(path, config, claim, terminal):
         directory_sync(claim_path.parent)
 
 
-def supervise(args, path, config, claim, admission, cancel):
+def supervise(args, claim, admission, cancel, admission_deadline, stdout, stderr):
     run_dir = args.run_dir
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     thread_env = {name: str(args.threads) for name in THREAD_VARIABLES}
@@ -673,6 +698,7 @@ def supervise(args, path, config, claim, admission, cancel):
     atomic_json(run_dir / "run.json", record)
     started = time.monotonic()
     deadline = started + args.time_limit
+    startup_deadline = min(deadline, admission_deadline) if args.wait > 0 else deadline
     exits = []
     primary_pid = None
     reason = None
@@ -681,10 +707,8 @@ def supervise(args, path, config, claim, admission, cancel):
     signaled = {}
     quiescent = False
     ready_read = gate_write = None
-    stdout = stderr = None
+    post_busy = False
     try:
-        stdout = (run_dir / "stdout.log").open("xb")
-        stderr = (run_dir / "stderr.log").open("xb")
         ready_read, ready_write = os.pipe()
         gate_read, gate_write = os.pipe()
         environment = dict(os.environ)
@@ -705,7 +729,7 @@ def supervise(args, path, config, claim, admission, cancel):
         finally:
             os.close(ready_write)
             os.close(gate_read)
-        ready = read_ready(ready_read, min(deadline, started + 10), cancel)
+        ready = read_ready(ready_read, min(startup_deadline, started + 10), cancel)
         if ready.get("pid") != primary_pid or ready.get("cpus") != sorted(claim["cpus"]):
             raise RunError("worker readiness identity or affinity mismatch")
         if ready.get("thread_environment") != thread_env:
@@ -717,19 +741,24 @@ def supervise(args, path, config, claim, admission, cancel):
         # Claims now exclude cooperating launches. Check external occupancy again
         # while the child is parked behind the execution gate.
         siblings = sorted({s for cpu in claim["cpus"] for s in rp.cpu_topology()[cpu]["siblings"]})
-        post_cpu = cpu_snapshot(args, siblings, deadline)
-        post_gpu = gpu_snapshot(args, deadline)
-        if not post_cpu.get("idle") or not post_gpu.get("idle"):
-            raise RunError("resources became busy after reservation; command was not started")
+        post_cpu = cpu_snapshot(args, siblings, startup_deadline)
+        post_gpu = gpu_snapshot(args, startup_deadline)
         if args.gpus and any(post_gpu["devices"][str(index)]["uuid"] != admission["gpu"]["devices"][str(index)]["uuid"]
                              for index in args.gpus):
             raise RunError("GPU index-to-UUID mapping changed before command startup")
-        if cancel[0] is not None or time.monotonic() >= deadline:
+        if not all(isinstance(probe.get("idle"), bool) for probe in (post_cpu, post_gpu)):
+            raise RunError("incomplete post-reservation occupancy probe")
+        if not post_cpu["idle"] or not post_gpu["idle"]:
+            post_busy = True
+            raise RunError("resources became busy after reservation; command was not started")
+        if cancel[0] is not None or time.monotonic() >= startup_deadline:
             raise RunError("cancelled or timed out before command startup")
         ready["post_reservation"] = {"cpu": post_cpu, "gpu": post_gpu}
         atomic_json(run_dir / "ready.json", ready)
         record.update({"state": "running", "worker": ready["identity"], "started_utc": utc_now()})
         atomic_json(run_dir / "run.json", record)
+        if cancel[0] is not None or time.monotonic() >= startup_deadline:
+            raise RunError("cancelled or timed out before command startup")
         os.write(gate_write, b"G")
         os.close(gate_write)
         gate_write = None
@@ -747,9 +776,6 @@ def supervise(args, path, config, claim, admission, cancel):
         if gate_write is not None:
             with contextlib.suppress(OSError):
                 os.close(gate_write)
-        for stream in (stdout, stderr):
-            if stream is not None:
-                stream.close()
     try:
         while True:
             quiescent = reap_children(exits)
@@ -794,13 +820,7 @@ def supervise(args, path, config, claim, admission, cancel):
                 "state": phase, "exit_code": exit_code, "primary_exit_code": primary,
                 "child_exits": exits, "quiescent": quiescent, "reason": reason,
                 "finished_utc": utc_now(), "allocation_present": True}
-    atomic_json(run_dir / "terminal.json", terminal)
-    if quiescent:
-        finish_claim(path, config, claim, terminal)
-        terminal["allocation_present"] = False
-        atomic_json(run_dir / "terminal.json", terminal)
-    emit({"ok": exit_code == 0, **terminal, "run_dir": str(run_dir)})
-    return exit_code
+    return terminal, post_busy and phase == "preflight_failed" and quiescent
 
 
 def run_command(args):
@@ -825,18 +845,43 @@ def run_command(args):
     for number in (signal.SIGTERM, signal.SIGINT):
         prior[number] = signal.signal(number, lambda n, frame: cancel.__setitem__(0, n))
     try:
-        claim, admission = reserve(args, path, config, owner, run_id, nonce, cancel)
-        return supervise(args, path, config, claim, admission, cancel)
+        deadline = time.monotonic() + args.wait
+        with (args.run_dir / "stdout.log").open("xb") as stdout, (args.run_dir / "stderr.log").open("xb") as stderr:
+            claim, admission = reserve(args, path, config, owner, run_id, nonce, cancel, deadline)
+            while True:
+                terminal, busy = supervise(args, claim, admission, cancel, deadline, stdout, stderr)
+                if not busy or args.wait == 0 or cancel[0] is not None or time.monotonic() >= deadline:
+                    break
+                release_claim(path, config, claim, terminal, retry=True)
+                terminal["allocation_present"] = False
+                try:
+                    claim, admission = reserve(args, path, config, owner, run_id, nonce, cancel, deadline, retry=True)
+                except (RunError, rp.ProbeError, OSError, ValueError, KeyError) as exc:
+                    terminal.update(reason=str(exc), finished_utc=utc_now())
+                    if cancel[0] is not None:
+                        terminal.update(state="cancelled", exit_code=128 + cancel[0])
+                    break
+        receipt = args.run_dir / "terminal.json"
+        atomic_json(receipt, terminal)
+        if terminal["quiescent"]:
+            release_claim(path, config, claim, terminal)
+            terminal["allocation_present"] = False
+            atomic_json(receipt, terminal)
+        emit({"ok": terminal["exit_code"] == 0, **terminal, "run_dir": str(args.run_dir)})
+        return terminal["exit_code"]
     finally:
         for number, handler in prior.items():
             signal.signal(number, handler)
 
 
-def claim_status(claim):
+def claim_status(claim, *, waiting=False):
     try:
         alive = same_identity(claim["owner"], rp.process_identity(claim["owner"]["pid"]))
     except (rp.ProbeError, OSError):
         alive = None
+    if waiting:
+        return {**claim, "allocation_present": False, "supervisor_alive": alive,
+                "state": "waiting", "resources": [], "cpus": [], "gpus": [], "memory_mib": 0}
     state = "active" if alive else "owner_dead_reservation_retained"
     if alive is None:
         state = "owner_unknown_reservation_retained"
@@ -857,6 +902,11 @@ def status_command(args):
         if args.run_id:
             selected = [item for item in claims if item["run_id"] == args.run_id]
             if not selected:
+                waiting = path / (args.run_id + ".waiting")
+                if waiting.exists():
+                    queued = validate_claim(read_json(waiting), config, args.run_id)
+                    emit({"ok": True, "state_dir": str(path), "runs": [claim_status(queued, waiting=True)]})
+                    return 0
                 finished = path / "finished" / (args.run_id + ".json")
                 if not finished.exists():
                     raise RunError("run ID not found")
@@ -870,7 +920,10 @@ def status_command(args):
 
 def get_claim(path, config, run_id):
     with admission_gate(path, time.monotonic() + 5):
-        value = read_json(path / "claims" / (run_id + ".json"))
+        try:
+            value = read_json(path / "claims" / (run_id + ".json"))
+        except FileNotFoundError:
+            value = read_json(path / (run_id + ".waiting"))
         return validate_claim(value, config, run_id)
 
 

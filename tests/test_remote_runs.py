@@ -164,7 +164,7 @@ class RemoteRunsTests(unittest.TestCase):
 
     def spawn(self, args, *, smt_alias=False, probe_mode="idle", limits=None,
               fake_boot=None, memory_probe_marker=None, stale_census_pid=None,
-              namespace_marker=None, cpu_probe_marker=None, cpu_probe_ready=None):
+              namespace_marker=None, cpu_probe_marker=None, cpu_probe_ready=None, on_probe=None):
         self.serial += 1
         stdout = self.root / f"cli-{self.serial}.out"
         stderr = self.root / f"cli-{self.serial}.err"
@@ -180,6 +180,10 @@ class RemoteRunsTests(unittest.TestCase):
                     fd = os.open(file, os.O_WRONLY | os.O_TRUNC)
                     os.dup2(fd, target)
                     os.close(fd)
+                # A test runner can replace the parent's streams with capture files.
+                # Bind the CLI's Python streams to the redirected child descriptors.
+                sys.stdout = os.fdopen(1, "w", closefd=False)
+                sys.stderr = os.fdopen(2, "w", closefd=False)
                 topology = {
                     cpu: {
                         "resource_id": f"cpu:0:{0 if smt_alias else index}",
@@ -203,17 +207,20 @@ class RemoteRunsTests(unittest.TestCase):
                         cpu_probe_marker.write_text("sampled")
                     if probe_mode == "unknown":
                         raise self.probes.ProbeError("synthetic unavailable CPU sample")
-                    return {
+                    result = {
                         "idle": (probe_mode != "busy"
                                  and (cpu_probe_ready is None or cpu_probe_ready.exists())),
                         "busy_percent": {str(cpu): 99.0 if probe_mode == "busy" else 0.0
                                          for cpu in cpus},
                     }
+                    if on_probe:
+                        on_probe("cpu", result)
+                    return result
 
                 def gpu_probe(indices, max_util_percent=5, max_memory_mib=0, timeout=10):
                     if probe_mode == "gpu-unknown":
                         raise self.probes.ProbeError("synthetic driver failure")
-                    return {
+                    result = {
                         "idle": probe_mode != "gpu-busy",
                         "devices": {
                             str(index): {
@@ -225,6 +232,9 @@ class RemoteRunsTests(unittest.TestCase):
                             for index in indices
                         },
                     }
+                    if on_probe:
+                        on_probe("gpu", result)
+                    return result
 
                 self.probes.probe_cpu_idle = cpu_probe
                 self.probes.gpu_inventory = lambda: {
@@ -524,6 +534,132 @@ class RemoteRunsTests(unittest.TestCase):
                 self.assertNotEqual(call.wait(), 0, call.stdout + call.stderr)
                 self.assertFalse(marker.exists())
                 self.assertFalse(self.claim(run_id).exists())
+
+    def test_post_reservation_spike_releases_worker_and_claim_before_retry(self):
+        for device in ("cpu", "gpu"):
+            with self.subTest(device=device):
+                run_id = "retry-" + device
+                run_dir = self.root / run_id
+                trace = self.root / (run_id + ".jsonl")
+                finished = self.state / "finished" / (run_id + ".json")
+
+                def spike_once(kind, result):
+                    if kind != device:
+                        return
+                    claim = self.claim(run_id)
+                    with trace.open("a") as log:
+                        print(json.dumps({
+                            "nonce": json.loads(claim.read_text())["nonce"] if claim.exists() else None,
+                            "children": sorted(self.runner.own_children(os.getpid())),
+                            "published": any(p.exists() for p in (
+                                finished, run_dir / "ready.json", run_dir / "terminal.json")),
+                        }), file=log)
+                    if len(trace.read_text().splitlines()) == 2:
+                        result["idle"] = False
+
+                options = ["--wait", "3", "--sample-seconds", "0.01"]
+                if device == "gpu":
+                    options.extend(["--gpus", "0"])
+                call = self.run_job(run_id, "print('ran')", options=options, on_probe=spike_once)
+                self.assertEqual(call.wait(), 0, call.stdout + call.stderr)
+                events = [json.loads(row) for row in trace.read_text().splitlines()]
+                receipt = self.terminal(run_id)
+                self.assertEqual(receipt["state"], "completed")
+                self.assertEqual([e["nonce"] for e in events], [None, receipt["nonce"]] * 2)
+                self.assertEqual([len(e["children"]) for e in events], [0, 1, 0, 1])
+                self.assertFalse(any(e["published"] for e in events))
+                self.assertEqual((run_dir / "stdout.log").read_text(), "ran\n")
+                self.assertEqual(json.loads(finished.read_text())["nonce"], receipt["nonce"])
+                self.assertFalse(self.claim(run_id).exists())
+
+    def test_post_reservation_busy_without_wait_is_single_shot(self):
+        run_id = "no-retry"
+        samples = self.root / "samples"
+
+        def busy_after_reservation(kind, result):
+            with samples.open("a") as log:
+                print(kind, file=log)
+            result["idle"] = not self.claim(run_id).exists()
+
+        call = self.run_job(run_id, "print('unexpected')", options=["--wait", "0"],
+                            on_probe=busy_after_reservation)
+        self.assertEqual(call.wait(), 125, call.stdout + call.stderr)
+        self.assertEqual(samples.read_text().splitlines(), ["cpu", "cpu"])
+        self.assertEqual(self.terminal(run_id)["state"], "preflight_failed")
+        self.assertTrue(self.terminal(run_id)["quiescent"])
+        self.assertFalse(self.claim(run_id).exists())
+        self.assertFalse((self.root / run_id / "ready.json").exists())
+        self.assertEqual((self.root / run_id / "stdout.log").read_text(), "")
+
+    def test_post_reservation_busy_cannot_restart_wait_budget(self):
+        run_id = "persistent-spike"
+
+        def busy_after_reservation(kind, result):
+            result["idle"] = not self.claim(run_id).exists()
+
+        call = self.run_job(run_id, "print('unexpected')", options=["--wait", "0.6",
+                            "--sample-seconds", "0.01"], on_probe=busy_after_reservation)
+        self.assertEqual(call.wait(3), 125, call.stdout + call.stderr)
+        receipt = self.terminal(run_id)
+        self.assertEqual(receipt["state"], "preflight_failed")
+        self.assertTrue(receipt["quiescent"])
+        self.assertFalse(receipt["allocation_present"])
+        self.assertFalse(self.claim(run_id).exists())
+        self.assertFalse((self.root / run_id / "ready.json").exists())
+        self.assertEqual((self.root / run_id / "stdout.log").read_text(), "")
+
+    def test_waiting_after_spike_retains_only_run_identity_and_can_be_stopped(self):
+        run_id = "requeue"
+        waiting = self.root / "requeued"
+
+        def spike_then_busy(kind, result):
+            if (self.root / run_id / "run.json").exists():
+                result["idle"] = False
+                if not self.claim(run_id).exists():
+                    waiting.write_text("busy")
+
+        owner = self.run_job(run_id, "print('unexpected')", memory=10,
+                             options=["--wait", "10"], on_probe=spike_then_busy)
+        self.wait_path(waiting)
+        status = self.call(["status", "--state-dir", str(self.state), "--run-id", run_id])
+        entry = status.json()["runs"][0]
+        self.assertEqual(entry["state"], "waiting")
+        self.assertFalse(entry["allocation_present"])
+        self.assertFalse(entry["resources"])
+        duplicate = self.run_job("duplicate", "print('unexpected')", options=["--run-id", run_id])
+        self.assertNotEqual(duplicate.wait(), 0)
+        self.assertIn("run ID already exists", duplicate.stdout)
+        other = self.run_job("other", "pass", memory=10)
+        self.assertEqual(other.wait(), 0, other.stdout + other.stderr)
+        stopped = self.stop(run_id)
+        self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+        self.assertEqual(owner.wait(), 128 + signal.SIGTERM)
+        self.assertEqual(self.terminal(run_id)["state"], "cancelled")
+        self.assertEqual(self.terminal(run_id)["nonce"], entry["nonce"])
+        self.assertFalse((self.state / (run_id + ".waiting")).exists())
+        self.assertFalse(self.claim(run_id).exists())
+
+    def test_post_reservation_unknown_or_changed_gpu_never_retries(self):
+        for mode in ("unknown", "changed"):
+            with self.subTest(mode=mode):
+                run_id = "invalid-" + mode
+                injected = self.root / run_id / "injected"
+
+                def invalid_once(kind, result):
+                    if kind == "gpu" and self.claim(run_id).exists() and not injected.exists():
+                        injected.write_text(mode)
+                        if mode == "unknown":
+                            raise self.probes.ProbeError("synthetic missing GPU sample")
+                        result["devices"]["0"]["uuid"] = "GPU-changed"
+                        result["idle"] = False
+
+                call = self.run_job(run_id, "print('unexpected')", options=["--wait", "3", "--gpus", "0"],
+                                    on_probe=invalid_once)
+                self.assertEqual(call.wait(), 125, call.stdout + call.stderr)
+                self.assertTrue(injected.exists())
+                self.assertEqual(self.terminal(run_id)["state"], "preflight_failed")
+                self.assertFalse(self.claim(run_id).exists())
+                self.assertFalse((self.root / run_id / "ready.json").exists())
 
     def test_cpu_only_run_does_not_require_a_working_gpu_driver(self):
         marker = self.root / "cpu-only.txt"
