@@ -137,9 +137,11 @@ cd ~/secquoia-agent-skills
 ./install.sh
 ```
 
-A fresh default installation links skills into `~/.agents/skills` for Codex,
+A fresh installation uses `~/.agents/skills` for Codex,
 `~/.claude/skills` for Claude Code, and `~/.gemini/config/skills` for Antigravity
-(when `~/.gemini` exists or `--antigravity-hooks` is requested). Start a fresh client session to pick them up.
+(when `~/.gemini` exists or `--antigravity-hooks` is requested). The default
+is to link skills, with one exception for T3 Code described below.
+Start a fresh client session to pick them up.
 Existing legacy installations remain supported; the installer selects the Codex
 root in this order:
 
@@ -172,7 +174,7 @@ or ran a hook. After changes, use **Restart agent session** in the T3 Code
 
 For the `literature` skill, scholarly API requests (`lit.py get`) read each user's polite-pool contact email from `LIT_CONTACT_EMAIL` or `~/.config/lit/contact-email` (written with mode `0600` by `--lit-email`), and never hardcode a shared email address. Optional Semantic Scholar API keys stay user-local in `~/.config/lit/semantic-scholar.key` (`chmod 600`).
 
-The installer checks both clients' destinations before replacing any skill. It
+The installer checks all selected destinations before replacing any skill. It
 refuses foreign entries and duplicate Codex discovery roots. Inspect unmarked legacy
 copies before moving them outside discovery; they are not automatically adopted.
 To move an owned installation to another root, uninstall the old set before installing
@@ -198,11 +200,38 @@ For a live check, run a scoped `gh pr view` in the client and inspect the matchi
 session's `hook_activity` before the turn ends. Normal stop processing can remove
 those rows. No test comment is needed.
 
+### Antigravity in T3 Code
+
+When a T3 profile under `~/.t3/userdata/providers/antigravity/` links its
+`config/skills` directory to the Antigravity installation, a second link from an
+individual skill to the checkout can leave it visible in the catalog but
+unreadable by the client. Run `./install.sh` to replace those owned links with
+copies. The installer keeps T3's directory link and leaves the default Codex and
+Claude installations linked. Run the same command after changing shared skills.
+Status reports `needs_copy` for linked skills in this layout.
+
+Each matching T3 profile has its own hook configuration. Check the `T3 hooks`
+lines in `python3 -B scripts/manage_installation.py status` or the
+`clients.Antigravity.t3_profiles` array in JSON. To opt in one profile,
+substitute its printed configuration directory below. Keep any existing
+discovery flags and use the desired hook mode.
+
+```bash
+./install.sh --antigravity-home "/path/to/profile/config" --antigravity-hooks=enforce
+python3 -B scripts/manage_installation.py status
+```
+
+Start a fresh Antigravity session in T3. Have it open an installed skill from
+the catalog and verify a scoped read as described above. See the
+[T3 provider guide](https://t3.codes/docs/providers-antigravity) and
+[Antigravity hook locations](https://antigravity.google/docs/hooks/).
+
 ## Optional encounter hooks
 
 Hooks are a per-machine opt-in, separate from installing skills. Use `--hooks`
-to configure all active clients (`Codex`, `Claude`, and `Antigravity` when
-`~/.gemini` is present), or pass client-specific flags to target/override one:
+to configure Codex, Claude and the selected Antigravity home when active.
+Other T3 profiles require separate opt-in. Client-specific flags select or
+override one client.
 
 ```bash
 ./install.sh --hooks                        # audit mode across active clients
@@ -297,8 +326,9 @@ Use `sync-secquoia-skills` to update the managed clone and refresh installed ski
 Its [safe synchronization procedure](skills/sync-secquoia-skills/references/branch-sync.md)
 protects committed learnings before replay and requires a clean working tree.
 Symlinks follow source changes; rerun `./install.sh` when skills are added or removed.
-Copied installations require `./install.sh --copy` after source changes. Keep the
-same root flags; the installer reconciles added and retired owned entries.
+After source changes, run `./install.sh` for automatic T3 copies or
+`./install.sh --copy` if all clients use copies. Keep the same root flags.
+The installer reconciles added and retired owned entries.
 Start a fresh session if the client has not refreshed its skill catalog.
 
 Updating a symlinked hook runner also updates the implementation used by existing
@@ -311,7 +341,8 @@ configuration changes separately rather than assuming every client reloads them.
 ```
 
 Uninstall removes this checkout's owned skill entries and hook handlers associated
-with its source or currently owned installed scripts. It preserves hooks belonging
+with its source or currently owned installed scripts, including those in T3
+profiles that share the removed runner. It preserves hooks belonging
 to another checkout and retains the local encounter history. See
 [CONTRIBUTING.md](CONTRIBUTING.md) before changing shared skills.
 

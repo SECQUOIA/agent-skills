@@ -4,8 +4,8 @@
 Fresh default installs use ~/.agents/skills. Existing legacy installs and explicit
 custom CODEX_HOME roots keep their location. Hooks always live in CODEX_HOME.
 Antigravity skills install to ~/.gemini/config/skills when ~/.gemini exists or
---antigravity-hooks is requested. Copy ownership is recorded per skill; unmarked
-copies require manual inspection.
+--antigravity-hooks is requested. When T3 forwards to that directory, install
+owned copies there. Unmarked copies require manual inspection.
 """
 
 from __future__ import annotations
@@ -134,6 +134,23 @@ def unique_roots(paths: list[Path]) -> list[Path]:
         if path not in result:
             result.append(path)
     return result
+
+
+def t3_antigravity_profiles(user_home: Path, skills_root: Path) -> list[Path]:
+    """T3 can forward skills to the global root but keep hooks per profile."""
+    base = user_home / ".t3/userdata/providers/antigravity"
+    root = skills_root.resolve()
+    profiles = []
+    for link in sorted(base.glob("*/config/skills")):
+        if not link.is_symlink() or link.parent.is_symlink() or link.parent.parent.is_symlink():
+            continue
+        try:
+            if link.resolve() == root:
+                profiles.append(link.parent)
+        except (OSError, RuntimeError):
+            # An inaccessible or looping link cannot establish a shared root.
+            continue
+    return profiles
 
 
 def codex_root(
@@ -285,6 +302,7 @@ def run_hooks(
     *,
     antigravity_home: Path | None = None,
     antigravity_skills: Path | None = None,
+    shared_profiles: Sequence[Path] = (),
 ) -> None:
     relative = Path("apply-conversation-lessons/scripts/encounter_ledger.py")
     source_script = repo / "skills" / relative
@@ -319,14 +337,18 @@ def run_hooks(
                 *script_options([claude_home / "skills"]),
             ],
         ]
-        if antigravity_home is not None:
+        # Removing the shared runner would strand hooks in linked T3 profiles.
+        # Never edit another profile on installation, or follow a hooks-file link.
+        homes = [antigravity_home] if antigravity_home is not None else []
+        homes.extend(p for p in shared_profiles if not (p / "hooks.json").is_symlink())
+        for home in unique_roots(homes):
             roots = [antigravity_skills] if antigravity_skills else []
             commands.append(
                 [
                     str(source_script),
                     "uninstall-antigravity-hooks",
                     "--hooks-path",
-                    str(antigravity_home / "hooks.json"),
+                    str(home / "hooks.json"),
                     *script_options(roots),
                 ]
             )
@@ -890,7 +912,7 @@ def install(
     repo: Path,
     sources: list[Path],
     targets: list[Path],
-    copy: bool,
+    copy_roots: set[Path],
     source_roots: list[Path] | None = None,
 ) -> None:
     # Check every target before making any change, including Claude conflicts.
@@ -908,6 +930,7 @@ def install(
         prune_bytecode(source_root)
     for root in targets:
         prune_retired(root, roots)
+        copy = root in copy_roots
         print(f"Installing into {root} ({'copy' if copy else 'symlink'}).")
         for source in sources:
             install_skill(source, root, copy=copy, revision=revision)
@@ -952,7 +975,7 @@ def uninstall(
 def installation_status(
     repo: Path, sources: list[Path], source_roots: list[Path],
     roots: dict[str, Path], codex_home: Path, claude_home: Path,
-    antigravity_home: Path | None, *, as_json: bool,
+    antigravity_home: Path | None, *, as_json: bool, t3_profiles: Sequence[Path] = (),
 ) -> int:
     """Inspect the installer's own destinations without invoking any install step."""
     if not sources:
@@ -966,6 +989,7 @@ def installation_status(
     clients = {}
     current = True
     modes = set()
+    states = [state for _, _, _, state in inspected]
     for name, _, _, hooks in inspected:
         root = roots[name]
         entries = {}
@@ -976,7 +1000,7 @@ def installation_status(
             elif not owned(target, source):
                 state = "foreign"
             elif target.is_symlink():
-                state = "linked"
+                state = "needs_copy" if name == "Antigravity" and t3_profiles else "linked"
             elif fingerprint(target) != fingerprint(source):
                 state = "changed_copy"
             else:
@@ -991,7 +1015,19 @@ def installation_status(
             "retired": retired, "hooks": hooks._asdict(),
         }
 
-    states = [state for _, _, _, state in inspected]
+    # The profile's skill directory is an alias. Its hooks.json is independent.
+    for profile in t3_profiles:
+        if profile == antigravity_home:
+            continue
+        hooks = inspect_hook_config(
+            profile / "hooks.json", antigravity=True,
+            allowed_scripts=owned_hook_scripts(repo, [profile / "skills"]),
+        )
+        clients["Antigravity"].setdefault("t3_profiles", []).append(
+            {"home": str(profile), "hooks": hooks._asdict()}
+        )
+        states.append(hooks)
+        modes.update(hooks.owned_modes)
     if all(state.status == "absent" for state in states):
         parity = "absent"
     elif not all(_is_healthy_owned(state) for state in states):
@@ -1012,6 +1048,10 @@ def installation_status(
             if client["retired"]:
                 print(f"  retired  {', '.join(client['retired'])}")
             print("  hooks  " + " ".join(filter(None, (hooks["status"], hooks["mode"], hooks["detail"]))))
+            for profile in client.get("t3_profiles", []):
+                hooks = profile["hooks"]
+                detail = " ".join(filter(None, (hooks["status"], hooks["mode"], hooks["detail"])))
+                print(f"  T3 hooks  {detail}  {profile['home']}")
         print(f"Hook parity  {parity}")
     return 0 if current else 1
 
@@ -1096,6 +1136,11 @@ def main(argv: list[str] | None = None) -> int:
         source_roots.append(repo / "skills-local")
     sources = [s for root in source_roots for s in skills(root)]
     try:
+        antigravity_skills = antigravity_home / "skills" if include_antigravity else None
+        t3_profiles = (
+            t3_antigravity_profiles(user_home, antigravity_skills)
+            if antigravity_skills is not None else []
+        )
         if args.action in {"install", "status"}:
             if args.lit_email is not None:
                 validate_lit_email(args.lit_email)
@@ -1108,17 +1153,24 @@ def main(argv: list[str] | None = None) -> int:
                 custom_home=custom_home,
             )
             roots = {"Codex": selected, "Claude": claude_home / "skills"}
-            antigravity_skills = None
-            if include_antigravity:
-                antigravity_skills = antigravity_home / "skills"
+            if antigravity_skills is not None:
                 roots["Antigravity"] = antigravity_skills
             if args.action == "status":
                 return installation_status(
                     repo, sources, source_roots, roots, codex_home, claude_home,
                     antigravity_home if include_antigravity else None, as_json=args.json,
+                    t3_profiles=t3_profiles,
                 )
             targets = unique_roots(list(roots.values()))
-            install(repo, sources, targets, args.copy, source_roots=source_roots)
+            copy_roots = set(targets) if args.copy else set()
+            if t3_profiles and antigravity_skills is not None:
+                # Antigravity can list linked skills but deny native reads of
+                # their out-of-tree targets. Keep T3's own directory link intact.
+                root = antigravity_skills.resolve()
+                if not args.copy and root in unique_roots([selected, claude_home / "skills"]):
+                    raise ValueError("T3 and another client share a skill root. Use --copy or separate the roots.")
+                copy_roots.add(root)
+            install(repo, sources, targets, copy_roots, source_roots=source_roots)
             if args.lit_email is not None:
                 email_path = configure_lit_email(user_home, args.lit_email)
                 print(f"Configured literature API contact email in {email_path}.")
@@ -1148,6 +1200,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     "In Codex, open /hooks to review and trust the installed hook definition."
                 )
+            if t3_profiles:
+                print("T3 shares the Antigravity skill copies. Refresh them with ./install.sh after changes.")
+                for profile in t3_profiles:
+                    if profile != antigravity_home:
+                        hooks = inspect_hook_config(
+                            profile / "hooks.json", antigravity=True,
+                            allowed_scripts=owned_hook_scripts(repo, [profile / "skills"]),
+                        )
+                        print(f"T3 hooks  {hooks.status} {hooks.mode or ''}  {profile}")
             source_script = repo / "skills/apply-conversation-lessons/scripts/encounter_ledger.py"
             allowed_scripts_by_client: dict[str, set[Path] | None] | None = None
             if source_script.is_file():
@@ -1173,11 +1234,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             selected = args.codex_skills_dir or user_home / ".agents" / "skills"
-            antigravity_skills = (
-                antigravity_home / "skills"
-                if include_antigravity or (antigravity_home / "skills").exists()
-                else None
-            )
+            global_home = user_home / ".gemini/config"
+            if (t3_profiles and antigravity_home in t3_profiles
+                    and (global_home / "skills").resolve() == (antigravity_home / "skills").resolve()):
+                t3_profiles.append(global_home)
             targets = unique_roots(
                 [
                     selected,
@@ -1191,6 +1251,7 @@ def main(argv: list[str] | None = None) -> int:
                 repo, args.action, codex_home, claude_home, selected, args,
                 antigravity_home=antigravity_home if include_antigravity or (antigravity_home / "hooks.json").exists() else None,
                 antigravity_skills=antigravity_skills,
+                shared_profiles=t3_profiles,
             )
             uninstall_source_roots = [repo / "skills"]
             if (repo / "skills-local").is_dir():

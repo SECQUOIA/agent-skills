@@ -33,15 +33,17 @@ an installation target. Older clones without `status` need the same checks by ha
 - Symlink installs follow existing source files. Run the installer when skills
   were added or removed. It removes only retired links demonstrably owned by this
   clone; foreign entries remain untouched.
-- Copy installs require `./install.sh --copy` after changes under `skills/`.
-  The installer preserves retired owned copies in backups outside discovery.
-  Preserve the selected root and mode. Report failures and stale targets;
-  do not partially reinstall by hand.
+- Refresh copies after changes under `skills/` or when status reports
+  `needs_copy`. Preserve the selected roots and modes. Run `./install.sh`
+  for automatic Antigravity copies shared with T3 when Codex and Claude
+  use links. Use `./install.sh --copy` when all clients use copies. The
+  installer backs up retired copies outside discovery. Report failures and
+  stale targets without partially reinstalling by hand.
 - Do not install or change lifecycle-hook configuration without a separate request.
   Updating a symlinked runner changes its implementation without changing hooks.
   Check owned lifecycle-hook parity across the user's installed agent roots
-  (`Codex`, `Claude`, `Antigravity`) and report any missing client or mode
-  mismatch so a partial opt-in does not go unnoticed.
+  (`Codex`, `Claude`, `Antigravity`), including separate `t3_profiles` hook
+  settings. Report any missing client or mode mismatch.
 - For private local skills, check link parity across the user's installed agent
   roots. Create missing links only to the existing ignored source and remove only
   its dangling links. Never copy private contents into tracked/shared directories
