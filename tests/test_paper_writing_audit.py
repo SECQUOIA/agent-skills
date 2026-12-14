@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -29,6 +32,77 @@ class PaperWritingAuditTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+
+    def source(self, name: str, contents: str) -> Path:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents, encoding="utf-8")
+        return path
+
+    def test_nested_input_prefers_build_root_and_checks_generated_comments(self) -> None:
+        main = self.source("main.tex", r"\include{sections/body}")
+        self.source("sections/body.tex", r"\input{generated/table}\input{local}")
+        self.source("sections/generated/table.tex", "Wrong file.")
+        local = self.source("sections/local.tex", "Local fallback.")
+        table = self.source("generated/table.tex", "Data.\n% \\alice{Private review note.}\n")
+        audit = _load_module()
+        self.assertIn(local, {p for p, _, _ in audit.expand_tex(main)})
+        report = audit.audit_document(main, mode="submission")
+        self.assertEqual(report["files_scanned"], 4)
+        self.assertEqual(report["unresolved_inputs"], [])
+        self.assertEqual(
+            [(i["check"], i["file"], i["line"]) for i in report["issues"]],
+            [("private_comment_in_submission", str(table), 2)],
+        )
+
+    def test_path_macros_follow_input_order_and_are_local_to_each_document(self) -> None:
+        main = self.source("main.tex", r"""\newcommand{\Root}{data}
+\input{sections/paths}\input{\Dir/a}
+\renewcommand{\Dir}{other}\include{\Dir/b.tex}
+% \input{missing}
+""")
+        self.source("sections/paths.tex", r"\newcommand{\Dir}{\Root/generated}")
+        self.source("data/generated/a.tex", r"\input{\Dir/leaf.tex}")
+        self.source("data/generated/leaf.tex", "First table.")
+        self.source("other/b.tex", "Second table.")
+        supplement = self.source("supplement.tex", r"\input{\Dir/b.tex}")
+        report = _load_module().audit_document(main, supplement_paths=[supplement])
+        self.assertTrue(report["ok"], report["issues"])
+        self.assertEqual(report["files_scanned"], 6)
+        self.assertEqual(report["unresolved_inputs"], [
+            {"file": str(supplement), "line": 1, "target": r"\Dir/b.tex"}
+        ])
+
+    def test_unresolved_inputs_are_visible_and_block_submission(self) -> None:
+        main = self.source("main.tex", r"""\input{missing}
+\include{\Unknown/table.tex}
+\newcommand{\Loop}{\Loop}
+\input{\Loop/x}
+""")
+        result = subprocess.run(
+            [sys.executable, "-B", SCRIPT_PATH, "--mode", "submission", "--json", main],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertFalse(report["ok"])
+        self.assertEqual([i["target"] for i in report["unresolved_inputs"]],
+                         ["missing", r"\Unknown/table.tex", r"\Loop/x"])
+        self.assertEqual([(i["check"], i["line"]) for i in report["issues"]],
+                         [("unresolved_input", n) for n in (1, 2, 4)])
+
+    def test_repeated_child_reuses_current_definitions_and_cycles_block_submission(self) -> None:
+        main = self.source("main.tex", r"""\newcommand{\Dir}{first}\input{template}
+\renewcommand{\Dir}{second}\input{template}
+""")
+        self.source("template.tex", "\\input\n{\\Dir/entry}")
+        self.source("first/entry.tex", "")
+        cycle = self.source("second/entry.tex", r"\input{main}")
+        report = _load_module().audit_document(main, mode="submission")
+        self.assertEqual(report["files_scanned"], 4)
+        self.assertEqual(report["unresolved_inputs"], [
+            {"file": str(cycle), "line": 1, "target": "main"}
+        ])
 
     def test_clean_working_and_submission_manuscript(self) -> None:
         audit = _load_module()

@@ -7,7 +7,7 @@ Checks:
 - No repository paths, shard-count trivia, unresolved \\todo/\\pending markers, or prose em-dashes.
 - Working mode: every archived author comment (`% \\<author>{...}`) has an immediate disposition
   line (`% Addressed:`, `% Pending`, `% Decision needed`, or `% Declined:`).
-- Submission mode: zero archived author comments or disposition lines remain in the LaTeX source.
+- Submission mode: reject unresolved inputs, archived author comments and disposition lines.
 """
 
 from __future__ import annotations
@@ -18,7 +18,14 @@ import re
 import sys
 from pathlib import Path
 
-INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]+)\}")
+# Read definitions and inputs in source order, including multiple commands per line.
+# A definition with arguments or a nonliteral body invalidates an earlier path value.
+SOURCE_RE = re.compile(
+    r"\\(?P<definition>newcommand|renewcommand|providecommand)\*?\s*"
+    r"\{?\s*(?P<name>\\[A-Za-z@]+)\s*\}?\s*(?:\[0\]\s*)?(?:\{(?P<value>[^{}]*)\})?"
+    r"|\\(?:input|include)\b\s*(?:\{(?P<target>(?:[^{}]|\{[^{}]*\})*)\}|(?P<bare>[^\s{}%]+))?"
+)
+PATH_MACRO_RE = re.compile(r"\\[A-Za-z@]+(?:\{\})?")
 LABEL_RE = re.compile(r"\\label\{([^}]+)\}")
 REF_RE = re.compile(r"\\(?:[Cc]ref|ref|eqref|autoref|pageref|hyperref\[)\{?([^}\]]+)\}?")
 SEC_START_RE = re.compile(r"\\(?:section|subsection|subsubsection)\*?\{")
@@ -78,37 +85,80 @@ def strip_comment(line: str) -> str:
     return line
 
 
-def resolve_input_path(base_dir: Path, raw_target: str) -> Path | None:
+def resolve_input_path(
+    base_dir: Path, raw_target: str, *, child_dir: Path | None = None,
+    macros: dict[str, str] | None = None,
+) -> Path | None:
     target = raw_target.strip()
-    if "\\" in target:
+    # Only expand simple zero-argument names. Bound cycles and growing definitions.
+    for _ in range(64):
+        match = PATH_MACRO_RE.search(target)
+        if not match:
+            break
+        name = match.group().removesuffix("{}")
+        if not macros or name not in macros or len(target) > 4096:
+            return None
+        target = target[:match.start()] + macros[name] + target[match.end():]
+    if not target or "\\" in target or "\x00" in target or len(target) > 4096:
         return None
-    cand = base_dir / target
-    if cand.is_file():
-        return cand
-    if not target.endswith(".tex"):
-        cand_tex = base_dir / f"{target}.tex"
-        if cand_tex.is_file():
-            return cand_tex
+    suffixes = ("",) if target.endswith(".tex") else ("", ".tex")
+    for directory in (base_dir, child_dir):
+        if directory is None:
+            continue
+        for suffix in suffixes:
+            candidate = directory / (target + suffix)
+            try:
+                if candidate.is_file():
+                    return candidate.resolve()
+            except (OSError, RuntimeError):
+                return None
     return None
 
 
-def expand_tex(root_path: Path, seen: set[Path] | None = None) -> list[tuple[Path, int, str]]:
-    """Expand a LaTeX document and its local \\input/\\include files in reading order."""
+def expand_tex(
+    root_path: Path, seen: set[Path] | None = None, *,
+    unresolved_inputs: list[dict] | None = None,
+) -> list[tuple[Path, int, str]]:
+    """Expand one document with its own build root and path definitions."""
     if seen is None:
         seen = set()
-    resolved = root_path.resolve()
-    if resolved in seen:
-        return []
-    seen.add(resolved)
-    base_dir = resolved.parent
+    root_path = root_path.resolve()
+    macros: dict[str, str] = {}
+    active: set[Path] = set()
     out: list[tuple[Path, int, str]] = []
-    for lineno, raw_line in enumerate(resolved.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        out.append((resolved, lineno, raw_line))
-        code = strip_comment(raw_line)
-        for match in INPUT_RE.finditer(code):
-            child = resolve_input_path(base_dir, match.group(1))
-            if child is not None:
-                out.extend(expand_tex(child, seen))
+
+    def visit(path: Path) -> None:
+        # A shared child may be read again after a directory macro changes.
+        active.add(path)
+        seen.add(path)
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        code = "\n".join(map(strip_comment, lines))
+        offset = emitted = 0
+        lineno = 1
+        for match in SOURCE_RE.finditer(code):
+            if match["definition"]:
+                name = match["name"]
+                if match["definition"] != "providecommand" or name not in macros:
+                    if match["value"] is None:
+                        macros.pop(name, None)
+                    else:
+                        macros[name] = match["value"]
+                continue
+            lineno += code.count("\n", offset, match.start())
+            offset = match.start()
+            out.extend((path, i + 1, lines[i]) for i in range(emitted, lineno))
+            emitted = lineno
+            target = (match["target"] or match["bare"] or "").strip()
+            child = resolve_input_path(root_path.parent, target, child_dir=path.parent, macros=macros)
+            if child is None or child in active:
+                if unresolved_inputs is not None:
+                    unresolved_inputs.append({"file": str(path), "line": lineno, "target": target})
+            else:
+                visit(child)
+        out.extend((path, i + 1, lines[i]) for i in range(emitted, len(lines)))
+        active.remove(path)
+
+    visit(root_path)
     return out
 
 
@@ -128,7 +178,9 @@ def audit_document(
     mode: str = "working",
     supplement_paths: list[Path] | None = None,
 ) -> dict:
-    lines = expand_tex(main_path)
+    scanned: set[Path] = set()
+    unresolved: list[dict] = []
+    lines = expand_tex(main_path, scanned, unresolved_inputs=unresolved)
     issues: list[dict] = []
 
     main_code_parts: list[str] = []
@@ -200,7 +252,7 @@ def audit_document(
     # Optional separate supplement files
     supp_lines_all: list[tuple[Path, int, str]] = []
     for sp in supplement_paths or []:
-        slines = expand_tex(sp)
+        slines = expand_tex(sp, scanned, unresolved_inputs=unresolved)
         supp_lines_all.extend(slines)
         pending_section = False
         in_float = None
@@ -302,11 +354,18 @@ def audit_document(
             })
         idx += 1
 
+    if mode == "submission":
+        for item in unresolved:
+            issues.append({
+                "check": "unresolved_input", "file": item["file"], "line": item["line"],
+                "detail": item["target"],
+            })
     return {
         "ok": len(issues) == 0,
         "mode": mode,
         "main": str(main_path.resolve()),
-        "files_scanned": len({p for p, _, _ in all_lines}),
+        "files_scanned": len(scanned),
+        "unresolved_inputs": unresolved,
         "float_labels": len(float_labels),
         "back_section_labels": len(back_section_labels),
         "author_comments": author_comments_found,
@@ -350,8 +409,12 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"[{status}] mode={report['mode']} files={report['files_scanned']} "
             f"floats={report['float_labels']} back_sections={report['back_section_labels']} "
-            f"author_comments={report['author_comments']} issues={report['issue_count']}"
+            f"author_comments={report['author_comments']} unresolved_inputs={len(report['unresolved_inputs'])} "
+            f"issues={report['issue_count']}"
         )
+        if report["mode"] == "working":
+            for item in report["unresolved_inputs"]:
+                print(f"  - unresolved_input ({item['file']}:{item['line']}): {item['target']}")
         for item in report["issues"]:
             print(f"  - {item['check']} ({item['file']}:{item['line']}): {item['detail']}")
     return 0 if report["ok"] else 1
