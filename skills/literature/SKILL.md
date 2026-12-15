@@ -59,7 +59,7 @@ Before answering, copy every `<run>/round-N/` directory intact (all lane, candid
 
 ## User files
 
-For inbox files or named paths, create candidates with absolute `file` paths. Match an existing `access: none` package by DOI found in the file, otherwise by title. If ambiguous, leave the package unchanged and ask the user to identify the match (or return the ambiguity to the caller when delegated) while continuing other supplied works. Add the confirmed match's `slug` for promotion, then use the same ingest, read, and check path.
+For inbox files or named paths, create candidates with absolute `file` paths. Match an existing `access: none` package by DOI found in the file, otherwise by title verified on the work's own title or copyright page (not publisher series frontmatter that lists other books). Merge chapter-split book downloads in reading order before ingesting, and split multi-chapter edited volumes into per-chapter PDFs before promoting distinct chapter slugs so `lit.py ingest` does not reject the second chapter as a duplicate source. If a match is ambiguous or a supplied file proves to be a different work, leave the package unchanged and report the mismatch to the user (or caller when delegated) while continuing other supplied works. Add the confirmed match's `slug` for promotion, then use the same ingest, read, and check path.
 
 When a later round or run finds a lawful open copy of an `access: none` package, promote it with a candidate carrying `slug` and `oa_url`; ingest records it as `access: open`. Replacing a package whose artifact already has extracted text requires `"replace": true`.
 
