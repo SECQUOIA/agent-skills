@@ -177,6 +177,64 @@ We launched 12 independent shards.
             ("commit_hash", 12, "d00d123"),
         ])
 
+    def test_publication_placeholders_block_both_modes_and_identify_each_field(self) -> None:
+        main = self.source("main.tex", r"\input{sections/closing}")
+        self.source("sections/closing.tex", r"\input{availability}")
+        child = self.source("availability.tex", r"""Availability.
+See \texttt{[PUBLIC\_REPO\_URL]} and \texttt{[ARCHIVE\_DOI\_PLACEHOLDER]}.
+""")
+        supp = self.source("supplement.tex", r"""See \href{
+[DATASET_URL]}{the records}. % [REPO_URL]
+\url{https://doi.org/10.1234/DOI_PLACEHOLDER}
+""")
+        for mode in ("working", "submission"):
+            with self.subTest(mode=mode):
+                run = subprocess.run(
+                    [sys.executable, "-B", SCRIPT_PATH, "--json", "--mode", mode,
+                     main, "--supplement", supp],
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(run.returncode, 1, run.stderr)
+                report = json.loads(run.stdout)
+                self.assertEqual(report["unresolved_inputs"], [])
+                self.assertEqual(
+                    [(i["check"], i["file"], i["line"], i["detail"]) for i in report["issues"]],
+                    [("unresolved_marker", str(child), 2, "[PUBLIC_REPO_URL]"),
+                     ("unresolved_marker", str(child), 2, "[ARCHIVE_DOI_PLACEHOLDER]"),
+                     ("unresolved_marker", str(supp), 2, "[DATASET_URL]"),
+                     ("unresolved_marker", str(supp), 3, "DOI_PLACEHOLDER")],
+                )
+
+    def test_publication_fields_in_definitions_link_text_and_prose(self) -> None:
+        main = self.source("main.tex", r"""\newcommand{\Archive}{[INSERT DOI HERE]}
+The record is at \Archive.
+\href{https://example.org/project}{<repository URL>}
+DOI: TBD. Release \texttt{ARCHIVE\_DOI\_TBD}.
+\url{https://doi.org/10.5281/zenodo.XXXXXXX}
+\href{TBD}{code} and DOI: [TBD].
+""")
+        report = _load_module().audit_document(main)
+        self.assertEqual([(i["line"], i["detail"]) for i in report["issues"]], [
+            (1, "[INSERT DOI HERE]"), (3, "<repository URL>"), (4, "DOI: TBD"),
+            (4, "ARCHIVE_DOI_TBD"), (5, "10.5281/zenodo.XXXXXXX"),
+            (6, r"\href{TBD}"), (6, "DOI: [TBD]"),
+        ])
+
+    def test_publication_check_ignores_real_links_prose_keys_comments_and_plot_inputs(self) -> None:
+        main = self.source("main.tex", r"""The repository URL and archive DOI identify the release.
+The placeholder variable has units of time. An unrelated decision is pending.
+\ead[url]{https://orcid.org/0000-0000-0000-0000}
+\newcommand{\ArchiveURL}{https://example.org/placeholder}
+\href{https://example.org/placeholder}{data} and \url{https://doi.org/10.5281/zenodo.1234567}.
+\cite[DOI]{DOI_PLACEHOLDER} and \ref{tab:REPO_URL_TBD}. % [ARCHIVE_DOI]
+\includegraphics{DOI_PLACEHOLDER.pdf}
+\addplot table {x y \\ 1 DOI_PLACEHOLDER \\};
+\input{DOI_PLACEHOLDER}
+""")
+        self.source("DOI_PLACEHOLDER.tex", "Data.")
+        report = _load_module().audit_document(main, mode="submission")
+        self.assertTrue(report["ok"], report["issues"])
+
     def test_scientific_values_identifiers_and_slash_notation_are_not_revisions_or_paths(self) -> None:
         main = self.source("main.tex", r"""The bounds are 0.123456e-03, .1234567E02 and 1234567e+10.
 Grant ABC2024-123456A-B01 through ABC/XYZ/10.12345.

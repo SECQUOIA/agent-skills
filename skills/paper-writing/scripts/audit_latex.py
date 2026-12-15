@@ -4,7 +4,8 @@
 Checks:
 - Supplementary displays are cited in the main body. Other displays have a citation.
 - Every section/subsection label in the appendix or supplement is cited from the main body.
-- No repository paths, commit hashes, shard-count trivia, unresolved \\todo/\\pending markers, or prose em-dashes.
+- No repository paths, commit hashes, shard-count trivia, unresolved \\todo/\\pending
+  markers, literal DOI or repository URL placeholders, or prose em-dashes.
 - Working mode: every archived author comment (`% \\<author>{...}`) has an immediate disposition
   line (`% Addressed:`, `% Pending`, `% Decision needed`, or `% Declined:`).
 - Submission mode: reject unresolved inputs, archived author comments and disposition lines.
@@ -27,9 +28,10 @@ DEFINITION = (
     r"\\(?P<definition>newcommand|renewcommand|providecommand)\*?\s*"
     r"\{?\s*(?P<name>\\[A-Za-z@]+)\s*\}?\s*"
 )
+INPUT = r"\\(?:input|include)\b\s*(?:\{(?P<target>(?:[^{}]|\{[^{}]*\})*)\}|(?P<bare>[^\s{}%]+))?"
 SOURCE_RE = re.compile(
     DEFINITION + r"(?:\[0\]\s*)?(?:\{(?P<value>[^{}]*)\})?"
-    r"|\\(?:input|include)\b\s*(?:\{(?P<target>(?:[^{}]|\{[^{}]*\})*)\}|(?P<bare>[^\s{}%]+))?"
+    + "|" + INPUT
 )
 PATH_MACRO_RE = re.compile(r"\\[A-Za-z@]+(?:\{\})?")
 LABEL_RE = re.compile(r"\\label\{([^}]+)\}")
@@ -95,10 +97,28 @@ NON_REVISION_RE = re.compile(
 )
 # Skip non-printing arguments. In particular, keep the second (visible) argument
 # of \href, and keep prose inside formatting commands and captions.
+COMMAND_ARGUMENT = r"\*?\s*(?:\[[^\]]*\]\s*)*" + ARGUMENT
+INTERNAL = (
+    r"\\(?:includegraphics|label|[Cc]ref|ref|eqref|autoref|pageref|cite\w*)" + COMMAND_ARGUMENT
+    + r"|\\hyperref\s*\[[^\]]*\]"
+)
 NON_PROSE_RE = re.compile(
-    r"\\(?:href|url|nolinkurl|includegraphics|label|[Cc]ref|ref|eqref|autoref|pageref|cite\w*)"
-    r"\*?\s*(?:\[[^\]]*\]\s*)*" + ARGUMENT
-    + r"|\\hyperref\s*\[[^\]]*\]|(?:https?|ftp)://[^\s{}]+"
+    INTERNAL + r"|\\(?:href|url|nolinkurl)" + COMMAND_ARGUMENT + r"|(?:https?|ftp)://[^\s{}]+"
+)
+# A link destination or a literal macro definition can itself be unfinished.
+NON_PUBLICATION_RE = re.compile(INTERNAL + "|" + INPUT)
+PUBLICATION_FIELD = (
+    r"(?:(?:public|project|data|dataset|code|software|release|archive|zenodo|github|repo(?:sitory)?)[ _-]+){0,3}"
+    r"(?:doi|url|link)"
+)
+PUBLICATION_RE = re.compile(
+    # Brackets after a command name can be an option, e.g. \ead[url]{...}.
+    rf"(?<!\w)[\[<] *(?:insert[ _-]+)?{PUBLICATION_FIELD}(?:[ _-]+(?:here|placeholder|tbd|pending))? *[\]>]"
+    rf"|\b{PUBLICATION_FIELD}_(?:placeholder|tbd|pending)\b"
+    r"|\b(?:doi|url)(?:\s*:\s*|\s+)\[?(?:tbd|pending|xxx+)\b\]?"
+    r"|\\(?:url|href|nolinkurl)\s*\{\s*(?:tbd|pending|placeholder)\s*\}"
+    r"|\b10\.\d{4,9}/(?:zenodo\.)?x{4,}\b",
+    re.I,
 )
 PLOT_DATA_RE = re.compile(
     r"(\\(?:pgfplotstableread|addplot3?\+?\s*(?:\[[^\]]*\]\s*)?(?:table|coordinates))"
@@ -259,11 +279,13 @@ def audit_document(
         in_float = None
         lines = expand_tex(document, scanned, unresolved_inputs=unresolved)
         all_lines.extend(lines)
-        text = "\n".join(strip_comment(raw) for _, _, raw in lines)
-        code = SOURCE_RE.sub(blank, normalize_ref_wrappers(text))
+        text = normalize_ref_wrappers("\n".join(strip_comment(raw) for _, _, raw in lines))
+        code = SOURCE_RE.sub(blank, text)
         captions = {label: kind for kind, label in CAPTION_OF_RE.findall(code)}
         # Hide only the data argument. Plot options, legends and captions can contain prose.
-        visible_code = PLOT_DATA_RE.sub(lambda m: m[1] + " " + "\n" * m[2].count("\n"), code)
+        without_data = PLOT_DATA_RE.sub(lambda m: m[1] + " " + "\n" * m[2].count("\n"), text)
+        publication = NON_PUBLICATION_RE.sub(blank, without_data).replace(r"\_", "_")
+        visible_code = SOURCE_RE.sub(blank, without_data)
         prose = NON_PROSE_RE.sub(blank, visible_code).replace(r"\_", "_")
         if not is_supplement:
             main_refs.update(extract_refs(APPENDIX_RE.split(visible_code, maxsplit=1)[0]))
@@ -271,7 +293,9 @@ def audit_document(
             literal_kinds.update(kind.lower() for kind in LITERAL_SUPPLEMENT_RE.findall(body))
         all_refs.update(extract_refs(visible_code))
 
-        for (path, lineno, _), source, visible in zip(lines, code.split("\n"), prose.split("\n")):
+        for (path, lineno, _), source, visible, fields in zip(
+            lines, code.split("\n"), prose.split("\n"), publication.split("\n")
+        ):
             if APPENDIX_RE.search(source):
                 in_back_matter = True
             if begin := ENV_BEGIN_RE.search(source):
@@ -288,8 +312,12 @@ def audit_document(
             if ENV_END_RE.search(source):
                 in_float = None
 
-            for check, pattern in (("repo_path", REPO_PATH_RE), ("shard_trivia", SHARD_RE)):
-                for match in pattern.finditer(visible):
+            for check, pattern, content in (
+                ("unresolved_marker", PUBLICATION_RE, fields),
+                ("repo_path", REPO_PATH_RE, visible),
+                ("shard_trivia", SHARD_RE, visible),
+            ):
+                for match in pattern.finditer(content):
                     issues.append({
                         "check": check, "file": str(path), "line": lineno, "detail": match.group(),
                     })
