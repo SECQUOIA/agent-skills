@@ -153,6 +153,109 @@ We launched 12 independent shards.
             ("commit_hash", str(child), 3),
         ])
 
+    def test_plot_data_is_hidden_but_visible_plot_text_stays_in_scope(self) -> None:
+        main = self.source("main.tex", r"""\pgfplotstableread[col sep=comma]
+{data/abcdef0.csv}\samples
+\begin{figure}
+\addplot+[mark=*,legend entry={deadbeef}] table[x=t,y=y] {results/curve.csv};
+\addplot3 coordinates {
+  (1,2,3.123456e-05)
+  (2,3,4.567890e+10)
+};
+\addplot table[row sep=\\]{x y\\1 abcdef0\\};
+\addlegendentry{src/legend.py}
+\node {8 shards};
+\caption{Revision \texttt{d00d123} in \href{https://example.org/abc1234}{data/out.csv}.}
+\end{figure}
+""")
+        report = _load_module().audit_document(main)
+        self.assertEqual([(i["check"], i["line"], i["detail"]) for i in report["issues"]], [
+            ("commit_hash", 4, "deadbeef"),
+            ("repo_path", 10, "src/legend.py"),
+            ("shard_trivia", 11, "8 shards"),
+            ("repo_path", 12, "data/out.csv"),
+            ("commit_hash", 12, "d00d123"),
+        ])
+
+    def test_scientific_values_identifiers_and_slash_notation_are_not_revisions_or_paths(self) -> None:
+        main = self.source("main.tex", r"""The bounds are 0.123456e-03, .1234567E02 and 1234567e+10.
+Grant ABC2024-123456A-B01 through ABC/XYZ/10.12345.
+The log/ABC and log/DEF. \foreach \a/\b/\c in {2/-3/-.55} {}
+See log/solver.txt, logs/trials and private/experiment/results.dat.
+Version 2.1 (build \texttt{a123456}). Source tree \texttt{123456e}.
+""")
+        report = _load_module().audit_document(main)
+        self.assertEqual([(i["check"], i["line"], i["detail"]) for i in report["issues"]], [
+            ("repo_path", 4, "log/solver.txt"),
+            ("repo_path", 4, "logs/trials"),
+            ("repo_path", 4, "private/experiment/results.dat"),
+            ("build_identifier", 5, "a123456"),
+            ("commit_hash", 5, "123456e"),
+        ])
+
+    def test_local_reference_wrappers_follow_definitions_and_preserve_label_boundaries(self) -> None:
+        self.source("commands.tex", r"""\newcommand{\crossref}[1]{%
+  \ifcsname r@#1\endcsname\ref{#1}\else\ref{ext-#1}\fi}
+\newcommand*{\nested}[1]{\textup{(\crossref{#1})}}
+\newcommand{\unused}[1]{\ref{tab:unused}}
+""")
+        main = self.source("main.tex", r"""\input{commands}
+See \crossref{tab:abc1234}, \nested{fig:overview}, \ref*{sec:results} and \hyperref[tab:other]{this table}.
+\refresh{tab:unused}
+\renewcommand{\crossref}[1]{\textit{#1}}
+\crossref{tab:plain}
+\appendix
+\nested{tab:back}
+""")
+        supp = self.source("supp.tex", r"""\section{Results}\label{sec:results}
+\begin{longtable}{lr}\label{tab:abc1234}\end{longtable}
+\begin{figure}\label{fig:overview}\end{figure}
+\begin{table}\label{tab:other}\end{table}
+\begin{table}\label{tab:unused}\end{table}
+\begin{table}\label{tab:plain}\end{table}
+\begin{table}\label{tab:back}\end{table}
+""")
+        report = _load_module().audit_document(main, supplement_paths=[supp])
+        self.assertEqual([(i["check"], i["line"]) for i in report["issues"]],
+                         [("uncited_float", n) for n in (5, 6, 7)])
+
+    def test_literal_numbers_require_verification_and_do_not_clear_supplement_labels(self) -> None:
+        main = self.source("main.tex", r"""Sections~S1--S3 and Table S1. See \ref{tab:linked}.
+\appendix
+\section{Proof}\label{app:proof}
+""")
+        supp = self.source("supp.tex", r"""\section{Details}\label{sec:detail}
+\captionof{table}{Data from \emph{all} cases.}
+\label{tab:linked}
+\captionof{table}[Short]{More cases.}\label{tab:other}
+\begin{figure}\label{fig:missing}\end{figure}
+\subsection{Context}\label{sec:context}
+\ref{tab:other}
+""")
+        report = _load_module().audit_document(main, supplement_paths=[supp], mode="submission")
+        self.assertFalse(report["ok"])
+        self.assertEqual((report["float_labels"], report["back_section_labels"]), (3, 3))
+        self.assertCountEqual([(i["check"], i["line"]) for i in report["issues"]], [
+            ("unverified_reference", 1),
+            ("uncited_back_matter_section", 3),
+            ("unverified_reference", 4),
+            ("uncited_float", 5),
+            ("unverified_reference", 6),
+        ])
+
+    def test_nonprinting_references_do_not_clear_a_label_or_hide_a_marker(self) -> None:
+        main = self.source("main.tex", r"""\newcommand{\note}[1]{\pending{#1}\ref{tab:missing}}
+\newcommand{\linkto}[1]{\hyperref[#1]{more details}}
+\linkto{fig:linked}
+\addplot table {x y \\ 0 \ref{tab:missing} \\};
+""")
+        supp = self.source("supp.tex", r"""\captionof{figure}{Details.}\label{fig:linked}
+\begin{table}\label{tab:missing}\end{table}
+""")
+        report = _load_module().audit_document(main, supplement_paths=[supp], mode="submission")
+        self.assertEqual([(i["check"], i["line"]) for i in report["issues"]],
+                         [("unresolved_marker", 1), ("uncited_float", 2)])
+
     def test_supplement_self_citations_and_appendix_do_not_replace_main_citations(self) -> None:
         main = self.source("main.tex", r"\appendix" + "\n" + r"See \ref{tab:catalog}.")
         supp = self.source("extra.tex", r"""See \Cref{tab:catalog,fig:map,tab:local}.

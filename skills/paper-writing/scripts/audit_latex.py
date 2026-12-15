@@ -8,6 +8,9 @@ Checks:
 - Working mode: every archived author comment (`% \\<author>{...}`) has an immediate disposition
   line (`% Addressed:`, `% Pending`, `% Decision needed`, or `% Declined:`).
 - Submission mode: reject unresolved inputs, archived author comments and disposition lines.
+
+Unverified literal references and hash-like build identifiers require human review
+and count as findings. This source scan cannot infer numbering from a rendered PDF.
 """
 
 from __future__ import annotations
@@ -20,14 +23,26 @@ from pathlib import Path
 
 # Read definitions and inputs in source order, including multiple commands per line.
 # A definition with arguments or a nonliteral body invalidates an earlier path value.
-SOURCE_RE = re.compile(
+DEFINITION = (
     r"\\(?P<definition>newcommand|renewcommand|providecommand)\*?\s*"
-    r"\{?\s*(?P<name>\\[A-Za-z@]+)\s*\}?\s*(?:\[0\]\s*)?(?:\{(?P<value>[^{}]*)\})?"
+    r"\{?\s*(?P<name>\\[A-Za-z@]+)\s*\}?\s*"
+)
+SOURCE_RE = re.compile(
+    DEFINITION + r"(?:\[0\]\s*)?(?:\{(?P<value>[^{}]*)\})?"
     r"|\\(?:input|include)\b\s*(?:\{(?P<target>(?:[^{}]|\{[^{}]*\})*)\}|(?P<bare>[^\s{}%]+))?"
 )
 PATH_MACRO_RE = re.compile(r"\\[A-Za-z@]+(?:\{\})?")
 LABEL_RE = re.compile(r"\\label\{([^}]+)\}")
-REF_RE = re.compile(r"\\(?:[Cc]ref|ref|eqref|autoref|pageref|hyperref\[)\{?([^}\]]+)\}?")
+REF_RE = re.compile(
+    r"\\(?:[Cc]ref|ref|eqref|autoref|pageref)\*?\s*\{([^{}]+)\}|\\hyperref\s*\[([^\]]+)\]"
+)
+# A bounded argument grammar keeps malformed commands from swallowing later prose.
+ARGUMENT = r"\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}"
+COMMAND_RE = re.compile(DEFINITION + r"(?:\[1\]\s*(?P<body>" + ARGUMENT + r"))?|\\[A-Za-z@]+")
+LITERAL_SUPPLEMENT_RE = re.compile(r"\b(figure|table|section)s?[\s~]+S\d+\b", re.I)
+CAPTION_OF_RE = re.compile(
+    r"\\captionof\s*\{(figure|table)\}\s*(?:\[[^\]]*\]\s*)?" + ARGUMENT + r"\s*\\label\{([^}]+)\}"
+)
 SEC_START_RE = re.compile(r"\\(?:section|subsection|subsubsection)\*?\{")
 ENV_BEGIN_RE = re.compile(r"\\begin\{(figure|table|longtable)\*?\}")
 ENV_END_RE = re.compile(r"\\end\{(figure|table|longtable)\*?\}")
@@ -66,18 +81,28 @@ NON_AUTHOR_MACROS = {
 }
 REPO_PATH_RE = re.compile(
     r"(?<![\w/])(?:\.{1,2}|paper|data|results|outputs?|scripts?|src|artifacts?|"
-    r"benchmarks?|experiments?|runs?|logs?|figures?|tables?|generated|configs?)/[\w./-]+"
-    r"|(?<![\w/])[\w.-]+/(?:[\w.-]+/)+[\w.-]+\.[a-zA-Z0-9]+\b"
+    r"benchmarks?|experiments?|runs?|logs|log(?=/[\w-]+[./]\w)|figures?|tables?|generated|configs?)/[\w./-]+"
+    r"|(?<![\w/])[\w.-]+/(?:[\w.-]+/)+[\w.-]+\.[a-zA-Z][a-zA-Z0-9]*\b"
     r"|(?<![\w/])[\w.-]+/[\w.-]+\.(?:csv|tsv|jsonl?|parquet|py|sh|tex|pdf)\b|\.tar\.gz\b"
 )
 COMMIT_HASH_RE = re.compile(r"(?<![\w\\])[0-9a-fA-F]{7,40}(?!\w)")
 REVISION_PREFIX_RE = re.compile(r"\b(?:commit|revision|sha|tree)[\s~:]*(?:\\texttt\{)?$", re.I)
+BUILD_PREFIX_RE = re.compile(r"\bbuild[\s~:]+(?:\\texttt\{)?$", re.I)
+# Match the whole number or compound award ID before looking for hex fragments.
+NON_REVISION_RE = re.compile(
+    r"(?<![\w.])(?:\d*\.\d+[eE][+-]?|\d+[eE][+-])\d+\b"
+    r"|\b[A-Z]+\d+-(?:[A-Z0-9]+-)+[A-Z]+\d+\b"
+)
 # Skip non-printing arguments. In particular, keep the second (visible) argument
 # of \href, and keep prose inside formatting commands and captions.
 NON_PROSE_RE = re.compile(
-    r"\\(?:href|url|nolinkurl|includegraphics\*?|label|[Cc]ref|ref|eqref|autoref|pageref|cite\w*)"
-    r"\s*(?:\[[^\]]*\]\s*)*\{(?:[^{}]|\{[^{}]*\})*\}"
-    r"|\\hyperref\[[^\]]*\]|(?:https?|ftp)://[^\s{}]+"
+    r"\\(?:href|url|nolinkurl|includegraphics|label|[Cc]ref|ref|eqref|autoref|pageref|cite\w*)"
+    r"\*?\s*(?:\[[^\]]*\]\s*)*" + ARGUMENT
+    + r"|\\hyperref\s*\[[^\]]*\]|(?:https?|ftp)://[^\s{}]+"
+)
+PLOT_DATA_RE = re.compile(
+    r"(\\(?:pgfplotstableread|addplot3?\+?\s*(?:\[[^\]]*\]\s*)?(?:table|coordinates))"
+    r"\s*(?:\[[^\]]*\]\s*)?)(" + ARGUMENT + r")"
 )
 SHARD_RE = re.compile(r"\b\d+\s+(?:fresh\s+|independent\s+|verified\s+|concurrent\s+)*shards?\b", re.I)
 PENDING_RE = re.compile(r"\\(?:todo|pending)\{")
@@ -175,14 +200,40 @@ def expand_tex(
     return out
 
 
+def blank(match: re.Match) -> str:
+    """Mask multiline arguments without shifting subsequent source locations."""
+    return " " + "\n" * match.group().count("\n")
+
+
 def extract_refs(text: str) -> set[str]:
-    refs: set[str] = set()
-    for match in REF_RE.finditer(text):
-        for item in match.group(1).split(","):
-            key = item.strip()
-            if key:
-                refs.add(key)
-    return refs
+    return {
+        key.strip()
+        for labels, link in REF_RE.findall(text)
+        for key in (labels or link).split(",")
+        if key.strip()
+    }
+
+
+def normalize_ref_wrappers(text: str) -> str:
+    """Recognize local commands that pass their single argument to a reference."""
+    aliases: set[str] = set()
+
+    def normalize(match: re.Match) -> str:
+        return r"\ref" if match.group() in aliases else match.group()
+
+    def replace(match: re.Match) -> str:
+        name = match["name"]
+        if not name:
+            return normalize(match)
+        if match["definition"] != "providecommand" or name not in aliases:
+            aliases.discard(name)
+            body = re.sub(r"\\[A-Za-z@]+", normalize, match["body"] or "")
+            if "#1" in extract_refs(body):
+                aliases.add(name)
+        # A definition alone does not cite anything. Keep markers in its body visible.
+        return REF_RE.sub(blank, match.group())
+
+    return COMMAND_RE.sub(replace, text)
 
 
 def audit_document(
@@ -197,12 +248,9 @@ def audit_document(
     all_lines: list[tuple[Path, int, str]] = []
     main_refs: set[str] = set()
     all_refs: set[str] = set()
+    literal_kinds: set[str] = set()
     float_labels: list[tuple[str, str, str, int, bool]] = []
-    back_section_labels: list[tuple[str, str, int]] = []
-
-    def blank(match: re.Match) -> str:
-        # Mask multiline arguments without shifting the source locations below.
-        return " " + "\n" * match.group().count("\n")
+    back_section_labels: list[tuple[str, str, int, bool]] = []
 
     for index, document in enumerate([main_path, *(supplement_paths or [])]):
         is_supplement = index > 0
@@ -211,11 +259,17 @@ def audit_document(
         in_float = None
         lines = expand_tex(document, scanned, unresolved_inputs=unresolved)
         all_lines.extend(lines)
-        code = SOURCE_RE.sub(blank, "\n".join(strip_comment(raw) for _, _, raw in lines))
-        prose = NON_PROSE_RE.sub(blank, code).replace(r"\_", "_")
+        text = "\n".join(strip_comment(raw) for _, _, raw in lines)
+        code = SOURCE_RE.sub(blank, normalize_ref_wrappers(text))
+        captions = {label: kind for kind, label in CAPTION_OF_RE.findall(code)}
+        # Hide only the data argument. Plot options, legends and captions can contain prose.
+        visible_code = PLOT_DATA_RE.sub(lambda m: m[1] + " " + "\n" * m[2].count("\n"), code)
+        prose = NON_PROSE_RE.sub(blank, visible_code).replace(r"\_", "_")
         if not is_supplement:
-            main_refs.update(extract_refs(APPENDIX_RE.split(code, maxsplit=1)[0]))
-        all_refs.update(extract_refs(code))
+            main_refs.update(extract_refs(APPENDIX_RE.split(visible_code, maxsplit=1)[0]))
+            body = APPENDIX_RE.split(prose, maxsplit=1)[0]
+            literal_kinds.update(kind.lower() for kind in LITERAL_SUPPLEMENT_RE.findall(body))
+        all_refs.update(extract_refs(visible_code))
 
         for (path, lineno, _), source, visible in zip(lines, code.split("\n"), prose.split("\n")):
             if APPENDIX_RE.search(source):
@@ -225,49 +279,53 @@ def audit_document(
             if SEC_START_RE.search(source):
                 pending_section = True
             for label in LABEL_RE.findall(source):
-                if in_float:
-                    float_labels.append((label.strip(), in_float, str(path), lineno, is_supplement))
+                if kind := in_float or captions.get(label):
+                    float_labels.append((label.strip(), kind, str(path), lineno, is_supplement))
                 elif pending_section:
                     if in_back_matter:
-                        back_section_labels.append((label.strip(), str(path), lineno))
+                        back_section_labels.append((label.strip(), str(path), lineno, is_supplement))
                     pending_section = False
             if ENV_END_RE.search(source):
                 in_float = None
 
-            for check, pattern in (("repo_path", REPO_PATH_RE), ("shard_trivia", SHARD_RE),
-                                   ("commit_hash", COMMIT_HASH_RE)):
+            for check, pattern in (("repo_path", REPO_PATH_RE), ("shard_trivia", SHARD_RE)):
                 for match in pattern.finditer(visible):
-                    # Ordinary decimal counts and DOI suffixes are not evidence of a commit.
-                    if (check == "commit_hash" and match.group().isdecimal()
-                            and not REVISION_PREFIX_RE.search(visible[:match.start()])):
-                        continue
                     issues.append({
                         "check": check, "file": str(path), "line": lineno, "detail": match.group(),
                     })
+            for match in COMMIT_HASH_RE.finditer(NON_REVISION_RE.sub(" ", visible)):
+                prefix = match.string[:match.start()]
+                if match.group().isdecimal() and not REVISION_PREFIX_RE.search(prefix):
+                    continue
+                issues.append({
+                    "check": "build_identifier" if BUILD_PREFIX_RE.search(prefix) else "commit_hash",
+                    "file": str(path), "line": lineno, "detail": match.group(),
+                })
             for check, pattern in (("unresolved_marker", PENDING_RE), ("em_dash", PROSE_EMDASH_RE)):
                 if pattern.search(source):
                     issues.append({
                         "check": check, "file": str(path), "line": lineno, "detail": source.strip()[:120],
                     })
 
+    def missing_ref(kind: str, label: str, path: str, line: int, supplement: bool) -> None:
+        # Literal S-numbers do not establish which labels they refer to, even in a range.
+        if supplement and ("table" if kind == "longtable" else kind) in literal_kinds:
+            check = "unverified_reference"
+            reason = "has no recognized main-body reference. Check literal numbering in the rendered files"
+        else:
+            check = "uncited_back_matter_section" if kind == "section" else "uncited_float"
+            reason = "is not cited from main body" if supplement or kind == "section" else "is never cited"
+        issues.append({
+            "check": check, "file": path, "line": line, "detail": f"{kind} label '{label}' {reason}",
+        })
+
     for lbl, kind, fpath, lineno, is_supplement in float_labels:
         if lbl not in (main_refs if is_supplement else all_refs):
-            reason = "not cited from main body" if is_supplement else "never cited"
-            issues.append({
-                "check": "uncited_float",
-                "file": fpath,
-                "line": lineno,
-                "detail": f"{kind} label '{lbl}' is {reason}",
-            })
+            missing_ref(kind, lbl, fpath, lineno, is_supplement)
 
-    for lbl, fpath, lineno in back_section_labels:
+    for lbl, fpath, lineno, is_supplement in back_section_labels:
         if lbl not in main_refs:
-            issues.append({
-                "check": "uncited_back_matter_section",
-                "file": fpath,
-                "line": lineno,
-                "detail": f"appendix/supplement section label '{lbl}' is not cited from main body",
-            })
+            missing_ref("section", lbl, fpath, lineno, is_supplement)
 
     # Comment archival / stripping checks across all expanded files
     author_comments_found = 0
