@@ -330,3 +330,29 @@ class PaperWritingReviewBuilderTests(unittest.TestCase):
         # Canonical sources stay untouched.
         self.assertEqual(main.read_text(encoding="utf-8"), main_original)
         self.assertEqual(child.read_text(encoding="utf-8"), child_original)
+
+    def test_hoists_review_boxes_before_runin_paragraph_headings(self) -> None:
+        builder = _load_review_builder()
+        source = (
+            "\\paragraph{Block lifting.}\n"
+            "\\label{par:lift}\n"
+            "% C01\n"
+            "% \\david{First comment.}\n"
+            "% Addressed: Handled first.\n"
+            "% \\david{Second comment.}\n"
+            "% Pending: Waiting on rerun.\n"
+            "Body sentence starts here.\n"
+            "% \\david{Trailing comment.}\n"
+            "% Addressed: Handled trailing.\n"
+        )
+        rendered, count = builder.transform_tex_source(source, is_root=False)
+        self.assertEqual(count, 3)
+        first_pos = rendered.index("\\reviewnote{David}{First comment.}")
+        second_pos = rendered.index("\\reviewnotepending{David}{Second comment.}")
+        para_pos = rendered.index("\\paragraph{Block lifting.}")
+        body_pos = rendered.index("Body sentence starts here.")
+        trailing_pos = rendered.index("\\reviewnote{David}{Trailing comment.}")
+        self.assertLess(first_pos, second_pos)
+        self.assertLess(second_pos, para_pos)
+        self.assertLess(para_pos, body_pos)
+        self.assertLess(body_pos, trailing_pos)

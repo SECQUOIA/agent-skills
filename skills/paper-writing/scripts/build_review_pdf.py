@@ -25,6 +25,10 @@ AUTHOR_COMMENT_RE = re.compile(r"^\s*%\s*\\([a-zA-Z]{2,20})\{(.*)\}\s*$")
 DISPOSITION_RE = re.compile(
     r"^\s*%\s*(Addressed|Pending(?:\s*\([^)]*\))?|Decision needed(?:\s*\([^)]*\))?|Declined)\s*:\s*(.*)\s*$"
 )
+RUNIN_HEADING_RE = re.compile(
+    r"^\s*\\(?:sub)?paragraph\*?\s*(?:\[[^\]]*\])?\{.*\}\s*(?:\\label\{[^}]*\}\s*)*(?:%.*)?$"
+)
+LABEL_ONLY_RE = re.compile(r"^\s*\\label\{[^}]*\}\s*(?:%.*)?$")
 WARNING_RE = re.compile(
     r"LaTeX Warning:|Package .* Warning:|Overfull \\hbox|Underfull \\hbox|"
     r"Undefined control sequence|Missing character"
@@ -135,6 +139,7 @@ def transform_tex_source(
     has_reviewnote = r"\reviewnote" in source_text
     has_banner_call = r"\reviewbanner{" in source_text
     archived_count = 0
+    pending_runin_idx: int | None = None
     idx = 0
     while idx < len(lines):
         raw_line = lines[idx]
@@ -159,22 +164,33 @@ def transform_tex_source(
 
             if disp_label is not None:
                 macro = r"\reviewnote" if disp_label == "Addressed" else r"\reviewnotepending"
-                out_lines.append(
+                rendered_box = (
                     f"{macro}{{{tex_escape(author)}}}{{{tex_escape(comment_text)}}}"
                     f"{{{tex_escape(disp_label)}}}{{{tex_escape(disp_text)}}}"
                 )
             else:
-                out_lines.append(
+                rendered_box = (
                     f"\\coauthor{{{tex_escape(author)}}}{{{tex_escape(comment_text)}}}"
                 )
+
+            if pending_runin_idx is not None:
+                out_lines.insert(pending_runin_idx, rendered_box)
+                pending_runin_idx += 1
+            else:
+                out_lines.append(rendered_box)
             archived_count += 1
         else:
             out_lines.append(raw_line)
+            stripped = raw_line.strip()
+            if RUNIN_HEADING_RE.match(raw_line):
+                pending_runin_idx = len(out_lines) - 1
+            elif stripped and not stripped.startswith("%") and not LABEL_ONLY_RE.match(raw_line):
+                pending_runin_idx = None
             if (
                 is_root
                 and inject_banner
                 and not has_banner_call
-                and raw_line.strip() == r"\maketitle"
+                and stripped == r"\maketitle"
             ):
                 out_lines.append(
                     r"\reviewbanner{Displays active author macros and archived "
