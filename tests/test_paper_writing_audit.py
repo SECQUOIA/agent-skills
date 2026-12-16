@@ -124,6 +124,26 @@ abc4567}{commit \texttt{1234567}} on 12345678 instances.
             ("commit_hash", 10, "1234567"),
         ])
 
+    def test_hex_doi_suffixes_leave_revisions_and_placeholders_visible(self) -> None:
+        main = self.source("main.tex", r"""\begin{filecontents*}{refs.bib}
+@article{example, doi = {10.1234/journal.1face00}}
+\end{filecontents*}
+See DOI 10.12345/abcdef0, commit \texttt{deadbeef} and build 1face00.
+\doi{10.1234/series.ABC1234} and DOI: TBD.
+Source 10.123/abcdef0 and revision 1234567.
+""")
+        audit = _load_module()
+        for mode in ("working", "submission"):
+            with self.subTest(mode=mode):
+                report = audit.audit_document(main, mode=mode)
+                self.assertEqual([(i["check"], i["line"], i["detail"]) for i in report["issues"]], [
+                    ("commit_hash", 4, "deadbeef"),
+                    ("build_identifier", 4, "1face00"),
+                    ("unresolved_marker", 5, "DOI: TBD"),
+                    ("commit_hash", 6, "abcdef0"),
+                    ("commit_hash", 6, "1234567"),
+                ])
+
     def test_repository_path_check_skips_typesetting_and_url_arguments(self) -> None:
         main = self.source("main.tex", r"""\input{data/traces}
 \includegraphics[width=\linewidth]{results/figures/abcdef1.pdf}

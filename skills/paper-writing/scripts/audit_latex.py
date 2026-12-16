@@ -90,10 +90,12 @@ REPO_PATH_RE = re.compile(
 COMMIT_HASH_RE = re.compile(r"(?<![\w\\])[0-9a-fA-F]{7,40}(?!\w)")
 REVISION_PREFIX_RE = re.compile(r"\b(?:commit|revision|sha|tree)[\s~:]*(?:\\texttt\{)?$", re.I)
 BUILD_PREFIX_RE = re.compile(r"\bbuild[\s~:]+(?:\\texttt\{)?$", re.I)
-# Match the whole number or compound award ID before looking for hex fragments.
+# Mask scientific values, compound award IDs and literal DOIs only for the
+# revision scan. A DOI suffix can look like a short hexadecimal commit ID.
 NON_REVISION_RE = re.compile(
     r"(?<![\w.])(?:\d*\.\d+[eE][+-]?|\d+[eE][+-])\d+\b"
     r"|\b[A-Z]+\d+-(?:[A-Z0-9]+-)+[A-Z]+\d+\b"
+    r"|(?<![\w/])10\.\d{4,9}/[\w.-]+"
 )
 # Skip non-printing arguments. In particular, keep the second (visible) argument
 # of \href, and keep prose inside formatting commands and captions.
