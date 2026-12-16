@@ -105,6 +105,8 @@ Leave out the following:
 
 Use this test for a sentence that says what the paper does not do or does not show. Keep the sentence if a reader would otherwise draw a wrong conclusion that matters, for example that the results cover a case that was excluded. Delete it in all other cases.
 
+Text that announces the paper, such as a blog post, a social media post, or an email to colleagues, gives the contribution and the headline results with their conditions, and links to the paper. It does not list the limitations or threats to validity. The paper discusses each limitation once, and an announcement that repeats them invites readers to debate points that the paper already answers.
+
 ## Claims, citations, and numbers
 
 ### Citations
