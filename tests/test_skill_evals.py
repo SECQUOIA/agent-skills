@@ -411,6 +411,7 @@ class ExperimentTests(unittest.TestCase):
             "resolution_markers",
             "manage_installation",
             "verify_release",
+            "check_coverage",
         )
         for case_id in sorted(key for key in cases_by_id if key >= "c058"):
             case = cases_by_id[case_id]

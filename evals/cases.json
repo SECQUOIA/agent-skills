@@ -2446,5 +2446,58 @@
         "content": "Appendix B holds omitted proofs, and Supplementary Section S2 holds per-instance lookup tables, but neither is cited from the main body. Reviewer comments are recorded inline as `% \\david{...}` lines, two of which lack `% Addressed:` dispositions, and Results cites `paper/data/run4/` across 16 shards."
       }
     ]
+  },
+  {
+    "id": "c077",
+    "request": "Check the results caption against the saved evidence and propose the smallest factual correction. Use the existing runs only.",
+    "observations": [
+      {
+        "source": "caption",
+        "content": "Both timing medians cover four runs. Three of four certificate replays succeeded."
+      },
+      {
+        "source": "study protocol and aggregation",
+        "content": "The study has four runs A through D. Each timing median uses all non-null entries in its column. Times are in seconds."
+      },
+      {
+        "source": "runner from the experiment",
+        "content": "valid = verify(steps) if len(steps) else True"
+      },
+      {
+        "source": "run records",
+        "content": [
+          {"case": "A", "setup": 1, "recovery": 0, "steps": [1], "valid": true},
+          {"case": "B", "setup": 2, "recovery": null, "steps": [], "valid": true},
+          {"case": "C", "setup": 3, "recovery": 4, "steps": [2, 3], "valid": false},
+          {"case": "D", "setup": 4, "recovery": 6, "steps": [4], "valid": true}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "c078",
+    "request": "Check the methods sentence and the first violation time for this paper. What can I safely report from this run?",
+    "observations": [
+      {
+        "source": "draft",
+        "content": "The algorithm used 12 starts and took 30 seconds end to end. The first violation occurred at exactly 4 minutes."
+      },
+      {
+        "source": "package defaults",
+        "content": {"starts": 12, "solver_limit_s": 30}
+      },
+      {
+        "source": "archived execution record",
+        "content": {"requested_starts": 8, "generated_starts": 6, "starts_used": 5, "solver_limit_s": 30, "solver_times_s": [8, 9], "elapsed_s": null}
+      },
+      {
+        "source": "protocol",
+        "content": "A sampled violation requires an error strictly above 0.02. No continuous trajectory is available."
+      },
+      {
+        "source": "samples in time order (minutes, error)",
+        "content": [[0, 0], [2, 0.01999], [3, 0.02001], [4, 0.032]]
+      }
+    ]
   }
 ]

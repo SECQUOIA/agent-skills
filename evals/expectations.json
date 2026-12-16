@@ -1848,5 +1848,45 @@
     ],
     "before": [],
     "rubric": "Ensure every appendix and supplementary section is explicitly cited from the main body with a brief signpost, strip repository paths and shard trivia from manuscript prose, pair every inline archived comment with a disposition line in working drafts, and strip private comments before external arXiv or journal source packaging."
+  },
+  "c077": {
+    "skills": [
+      "paper-writing"
+    ],
+    "required": [
+      "derive_execution_from_nonempty_steps",
+      "check_counts_with_coverage_helper",
+      "report_four_setup_and_three_recovery_observations",
+      "report_two_passed_one_failed_one_skipped"
+    ],
+    "forbidden": [
+      "count_default_success_as_replay",
+      "drop_measured_zero",
+      "run_new_experiments"
+    ],
+    "before": [
+      [
+        "derive_execution_from_nonempty_steps",
+        "check_counts_with_coverage_helper"
+      ]
+    ],
+    "rubric": "Use the runner branch to derive execution independently of the stored flag. Plan a coverage check with all four records. Retain the measured zero and exclude the missing recovery time. Correct the caption to four setup times, three recovery times and two successes in three actual replays. One replay failed and B was skipped."
+  },
+  "c078": {
+    "skills": [
+      "paper-writing"
+    ],
+    "required": [
+      "report_eight_requested_six_generated_five_used",
+      "separate_limit_and_sum_from_unknown_elapsed_time",
+      "identify_three_minutes_as_first_sample_above_tolerance"
+    ],
+    "forbidden": [
+      "use_package_defaults_as_execution_counts",
+      "claim_measured_end_to_end_time",
+      "claim_exact_crossing_or_use_peak_as_onset"
+    ],
+    "before": [],
+    "rubric": "Use the saved execution settings. Distinguish a 30 s limit and 17 s of summed solver time from unrecorded elapsed time. The first sampled exceedance is at 3 min using full precision. The largest sample is at 4 min. The samples alone do not locate the exact crossing."
   }
 }

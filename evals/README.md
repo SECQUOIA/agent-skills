@@ -82,8 +82,10 @@ cover restricted intermediate commits, base drift and unrelated issue closures,
 resolved threads with unfixed defects and mixed-case Pages links.
 Cases c075 and c076 cover manuscript structure, figure and table overlap,
 back-matter citations and removal of private review comments before submission.
+Cases c077 and c078 cover sample sizes by measure, checks skipped with positive
+flags, effective run settings, timing and the first sampled exceedance.
 
-Unit tests pass the saved c058, c060 and c064 inputs through the corresponding
+Unit tests pass the saved c058, c060, c064 and c077 inputs through the corresponding
 helpers. The c058 test adds a failing final page. The decision runner still
 simulates actions. Measuring actual agent tool use requires separate live trials.
 Synthetic runtime role records are scenario context, not
