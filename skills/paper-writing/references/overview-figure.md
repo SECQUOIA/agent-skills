@@ -5,12 +5,12 @@ Use this guide when creating or revising a paper-wide visual overview (typically
 ## Purpose and placement
 
 - **Job of Figure 1:** Give a reader skimming only the title, abstract, displays, and conclusions an immediate visual map of what the paper does, from problem formulation through core methodology and solver or system architecture to evaluation scope and takeaways.
-- **Separation from later figures:** Keep Figure 1 at the paper-overview level. Put worked mathematical or geometric examples (such as a detailed 2-D lattice step, phase portrait, or algorithmic trace) in Figure 2 or later, and put quantitative curves or benchmark comparisons in results figures.
+- **Separation from later figures:** A worked example can carry the overview if the reader can see the input, the decision, and the resulting change in one figure. Use the example itself as the visual structure and omit a separate flowchart that repeats it. Reserve detailed derivations, longer traces, and benchmark curves for later displays.
 - **Page budget and aspect ratio:** Size the full-width graphic compactly (around `16.4 cm x 8.5--9.2 cm`, roughly `1.8:1` to `2.0:1` aspect ratio on standard `article` margins) so it renders cleanly at the top of page 1 or page 2 beside the introduction, never drifting onto page 3 or later.
 
 ## Modular card-and-tier layout
 
-Organize the figure on an explicit coordinate grid (`x=1cm, y=1cm` in TikZ) using a **two-row (3 + 1) modular architecture**:
+For an overview with several stages to connect, organize the figure on an explicit coordinate grid (`x=1cm, y=1cm` in TikZ) using a **two-row (3 + 1) modular architecture**:
 
 1. **Top row (three left-to-right stage panels linked by crisp flow arrows):**
    - **(a) Problem / Input:** State the governing object, constraints, and objective or oracle, anchored by one schematic visual figurine (for example, a mini feasible region, graph, process flowsheet, or data structure) plus one or two concise subcards.
