@@ -5,6 +5,17 @@ literature-backed recommendations, reported quantitative results, solver claims,
 and requested benchmark work. Scope the audit to changed claims, equations, and
 relevant call paths; generic code changes do not require a scientific audit.
 
+## Requested formulation
+
+When an issue names a mathematical, optimization, statistical, or scientific
+formulation, preserve the formulation's required decision stages, observability
+assumptions, variables, constraints, objective, and reporting semantics in the
+implementation plan before coding. Do not substitute a relaxation, benchmark,
+reporting-only approximation, or post-hoc bookkeeping for a requested model while
+presenting the issue as resolved; if the exact formulation is impractical or
+underspecified, stop with the gap, a faithful smaller slice, and the explicit approval
+needed to proceed.
+
 ## Equations, units, and independent checks
 
 Trace input, intermediate, and output units across conversion boundaries. Name the
