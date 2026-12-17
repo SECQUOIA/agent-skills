@@ -5,15 +5,15 @@
 version: 2
 scanner_version: 2.13.4
 fingerprints:
-- hash: sha256:d45524e97fe615ba1d6d4c47c07ada66598b239fe0ce117588b398111fb5c5f6
+- hash: sha256:e0a09f6e7b4ea07d4ce2cf18078a23c7f9845034186ce4b8ff1f01877a44135c
   rule_id: AST4
   file: scripts/encounter_ledger.py
   reason: shell=False fixed-argument git rev-parse HEAD lookup on a local repository ancestor directory.
-- hash: sha256:6e2cba8b2f0d65d78fc18f83f33d914599f1722e9dd01b03ea3eeef05c62d178
+- hash: sha256:24d760a21dea5284598de45f3659f6fbd8b231648d3f54ce935ea05dd24ce533
   rule_id: AST4
   file: scripts/encounter_ledger.py
   reason: shell=False fixed-argument git config remote.origin.url lookup with a 2-second timeout.
-- hash: sha256:c3333a6c2fdded73b464e8cfe9cc9e49e82812d6757e3a374d76a6d41f9fbecb
+- hash: sha256:5c1e592d8200694d5a04003d649ec1c63abea49b94b2a4c95677f0d684a04547
   rule_id: AST7
   file: scripts/encounter_ledger.py
   reason: getattr(args, field, None) reads parsed CLI Namespace attributes restricted to the constant
@@ -26,7 +26,7 @@ fingerprints:
   rule_id: AST4
   file: scripts/plan_integration.py
   reason: shell=False git merge-base --is-ancestor check in plan_integration.py.
-- hash: sha256:826bf1dba43c286805a69bdaccbbdf98dd5f4b1050334f2f91cd2906dc82456c
+- hash: sha256:a4bfa02ebe71df7eb646e67b9b256d2f947db7c9a3579384237997d60305b4e6
   rule_id: TT2
   file: scripts/encounter_ledger.py
   reason: Copies the local SQLite encounter ledger into a private temporary snapshot directory for consistent
@@ -46,7 +46,7 @@ fingerprints:
   file: agents/openai.yaml
   reason: OpenAI sidecar prompt describes explicit user-invoked skill maintenance rather than autonomous
     runtime self-modification.
-- hash: sha256:6d6c0d4ef115473f7a38f743d4005ec74560b52f845771a55693f5757a6dac03
+- hash: sha256:913017aec69553a0d582fef528592229fef3ff1e05a12335e08d0adc464b5bfd
   rule_id: P6
   file: scripts/encounter_ledger.py
   reason: CLI argparse help text ('show rules eligible for lessons review') refers to workflow encounter
@@ -56,35 +56,30 @@ fingerprints:
   file: references/issue-scope.md
   reason: Negated security guardrail warning that author association is not permission to run arbitrary
     code.
-- hash: sha256:12523c358405a913b45b275baec339592bf4200822e38d2d601bee17826c1695
-  rule_id: EA2
-  file: SKILL.md
-  reason: Negated verification guardrail forbidding claims of deployment or alert resolution without checking
-    outcomes.
 - hash: sha256:51ec81415f88c7d66547a687d89cadfa5e6e862994e157165458d22e3e29d544
   rule_id: EA4
   file: references/post-merge.md
   reason: Negated resource guardrail instructing agents not to loop indefinitely when CI remains pending.
-- hash: sha256:45d01166ee1606d386ba5ca28869186193e8beb4c7d5a508fe686139cc116455
+- hash: sha256:947c9c157f7e2d8601b60e63a52ad5df1f26f2bad87fbeb8863ec45fd817b8f9
   rule_id: LP3
   file: SKILL.md
   reason: allowed-tools is intentionally omitted so shared workflow conventions remain portable across
     Codex, Claude Code, and Antigravity.
-- hash: sha256:590e9ff2f3b1eba8d05c34d120644f5975367ad531025a568e83e890bc8767af
+- hash: sha256:258b5cdea31f5bbbd8d9ad59d5a08394945e5b094667ba42a6a0703367114998
   rule_id: AS1
   file: references/runtime-settings.md
   reason: Reference documentation naming Antigravity's documented skill and hook configuration paths (~/.gemini/config/).
-- hash: sha256:c5159804b6ca832f5e2ed946f69e4c462dd58f44c15d904072f8be1e1c2069d0
+- hash: sha256:3b1a78cc4fd22e06696bce2874050ef8a1fb0c68ad2672e10a71ff9ef1d45b7f
   rule_id: AST5
   file: scripts/remote_run.py
   reason: Intentional shell-free os.execvpe argv handoff inside the resource-claimed remote_run.py worker
     child.
-- hash: sha256:e8405a0a28e8aad9570280daa9dba633c6f6875b38c2cda197af2c2d4245d54f
+- hash: sha256:2201d2a932415a34a370e6957fc9bfcbb1c0bfcbdb9f71adc118368452b6e15e
   rule_id: AST4
   file: scripts/remote_run.py
   reason: shell=False argv-array subprocess.Popen spawning python -B remote_run.py _worker for local process
     supervision.
-- hash: sha256:0b9dd4f6a35167e172850c52373f62d4983152124b9834c83e8dd61061dab2d1
+- hash: sha256:efcd996f77cb9e4a5a9a06368ba7223dd64c843743e09d06aebbf02cafd95e2e
   rule_id: AST4
   file: scripts/resource_probe.py
   reason: shell=False fixed-argument nvidia-smi telemetry query in resource_probe.py.
@@ -93,11 +88,11 @@ fingerprints:
   file: SKILL.md
   reason: allowed-tools is intentionally omitted so remote-runs remains portable across Codex, Claude
     Code, and Antigravity.
-- hash: sha256:acd95379ae28b5bfbd6d767d155536446460898884d0c238b386d9256cedddd6
+- hash: sha256:224dab7faf310efd32e72eeb5dd859925443932c5858e1a0d7e88c735eb0e856
   rule_id: E2
   file: scripts/remote_run.py
-  reason: Copies caller os.environ solely to pass inherited environment plus CPU/GPU thread caps to the
-    local child experiment.
+  reason: Passes the caller environment to the supervised local experiment with thread limits and
+    CUDA visibility restricted to reserved devices.
 - hash: sha256:1df8c407f4f1162ba20c381fb20a4961cc33c9c2e71a3eea16003dbca8d3d574
   rule_id: EA2
   file: SKILL.md
@@ -112,7 +107,7 @@ fingerprints:
   rule_id: TM3
   file: references/shared-hosts.md
   reason: Negated security prohibition ('Do not create a world-writable shared service') in shared-hosts.md.
-- hash: sha256:9229d80f7d6430e5e8a23c895cd6fcb9417e2e034726932eb1eb68442d2297e0
+- hash: sha256:7700432a6c5dbea464b25fa80fb7e4f26f2a5c38d28f75faef4fd5415939d442
   rule_id: TM3
   file: scripts/remote_run.py
   reason: Defensive permission check in remote_run.py that rejects sticky or world-writable state directories.
@@ -120,39 +115,37 @@ fingerprints:
   rule_id: RA1
   file: references/branch-sync.md
   reason: Phrase 'pre-update skill directory set' in explicit user-invoked repository sync instructions.
-- hash: sha256:34c792301730882114c79620c371e3195b0ac7ca2cdc45129a201ba3c42f6971
+- hash: sha256:780881630c0988060d9038abaf77eb5d812a575a35bdff0d5179fc82243a59ce
   rule_id: AST4
   file: scripts/lit.py
-  reason: shell=False fixed-argument git rev-parse --show-toplevel lookup during lit.py init.
-- hash: sha256:20bf417cf32894f62c2d88e063f775807b933df23286a05c2279d504baf0a17a
-  rule_id: AST4
-  file: scripts/lit.py
-  reason: shell=False fixed-argument git check-ignore --quiet verification ensuring the literature KB remains untracked.
-- hash: sha256:206178c7f75536552f171ba933bbcda9383cb970e9df05c1352e2e8c899a75e4
+  reason: Shell-free, read-only Git calls use rev-parse, literal ls-files and check-ignore to verify local
+    knowledge-base privacy. Paths follow -C or the end-of-options separator.
+- hash: sha256:1154b20473b4f1c10b6f01a1ba2001db716a5d15da7d1e95a8c91f53f324ecf6
   rule_id: AST4
   file: scripts/lit.py
   reason: shell=False argv-array subprocess invoking lit.py _extract-pymupdf under a bounded timeout.
-- hash: sha256:248458ab17ff84002491e196d1ecc7a7faa26f0b8cec9055118997ada7d58762
+- hash: sha256:749597f15774316d22277944d7af558c371a9707b45019cf5ddcbf162264c6bf
   rule_id: AST4
   file: scripts/lit.py
   reason: shell=False fixed-argument pdftotext fallback extraction with a 120-second timeout.
-- hash: sha256:89fef04864b6671ab560da791a292efab9b311a0f8fb686497b12733cc1c8198
+- hash: sha256:18bea7cf2a20d0a8818aa6015d6990e175f74cd1804195c390cb29e9d71d8f40
   rule_id: AST4
   file: scripts/lit.py
-  reason: shell=False argv-array curl download for lawful open-access full text restricted to public HTTP/HTTPS hosts.
-- hash: sha256:3ed108013dffd13d66581181132ca795fcc302573a4a7c829f2a465493100ea3
+  reason: Shell-free curl download with HTTP/HTTPS protocol restrictions, a nonpublic host check on
+    the initial URL, a redirect limit and timeouts.
+- hash: sha256:22bf9c9bdd97bb6cf44b7f69ba57eecce9c36b9e9ea47e8b1a38111229d5100c
   rule_id: TT2
   file: scripts/lit.py
   reason: LIT_PYMUPDF_TIMEOUT is parsed as a float and clamped to [0.001, 3600.0] before passing to subprocess.run(timeout=...).
-- hash: sha256:cc410d61fd5e59bd1e9ead120e50414d8b892c568d6d4754c8e4f398a49c28f7
+- hash: sha256:b1b6116114c2f640525ba6d40297acba4ccc23a557954ca6069f8e22dbb4f858
   rule_id: TT3
   file: scripts/lit.py
   reason: lit.py get restricts production requests to an explicit HTTPS scholarly-host allowlist with redirects disabled and sends the optional Semantic Scholar x-api-key only to https://api.semanticscholar.org.
-- hash: sha256:42fc572339d204382d93a387be5b046ef61f75ad07c2c06e808f6694cfd824f3
+- hash: sha256:0ecad93b06e411477a710bbaaff9dd62653d1c7a948c8d4aa20e210fd6a3c860
   rule_id: LP3
   file: SKILL.md
   reason: allowed-tools is intentionally omitted so shared SECQUOIA skills remain portable across Codex, Claude Code, and Antigravity.
-- hash: sha256:b598efd04546bb5e80be7a51bc132f90c768fe5e23a256c2b8db5bc1d17ebdbf
+- hash: sha256:11c7a6b255c3377fab1302ae6772fb53ac040bbcfd5f50e380edffc04d255a3b
   rule_id: RA2
   file: SKILL.md
   reason: Instruction to keep the project literature KB in .gitignore so copyrighted PDFs stay untracked, not unauthorized persistence.

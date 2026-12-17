@@ -1,0 +1,22 @@
+query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      number
+      headRefOid
+      baseRefName
+      title
+      body
+      closingIssuesReferences(first: 100) {
+        totalCount
+        nodes { number repository { nameWithOwner } }
+      }
+      commits(first: 100, after: $endCursor) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes { commit { oid message } }
+      }
+    }
+  }
+}

@@ -16,7 +16,7 @@ repair.
 
 ## Identify the publisher
 
-Use `gh` for GitHub state. Verify URL-to-repository mapping, fork versus upstream,
+Verify URL-to-repository mapping, fork versus upstream,
 and any referenced merge commit. Read `repos/OWNER/REPO/pages` and `build_type`.
 A 404 can mean absent Pages configuration, insufficient access, or an incorrect
 target. **It does not prove external hosting.** Check authentication/permissions,

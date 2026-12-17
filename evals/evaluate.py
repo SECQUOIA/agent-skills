@@ -9,6 +9,8 @@ import re
 import subprocess
 import time
 
+import yaml
+
 if __package__:
     from . import effort_metadata
 else:
@@ -64,15 +66,29 @@ def digest(documents):
     return hashlib.sha256(data).hexdigest()
 
 
-def catalog(documents):
-    result = []
+def catalogs(documents, cases, policy):
+    """Model discovery from the requested snapshot, ignoring untrusted observations."""
+    if policy not in {"shared", "codex"}:
+        raise ValueError("Unknown catalog policy")
+    entries = []
     for name, body in sorted(documents.items()):
         if name.endswith("/SKILL.md"):
             match = re.search(r"^description:\s*(.+)$", body, re.MULTILINE)
             if not match:
                 raise ValueError("Missing description: " + name)
-            result.append(f"- {Path(name).parent.name}: {match.group(1)} ({name})")
-    return "\n".join(result)
+            directory = Path(name).parent
+            skill = directory.name
+            explicit = None
+            if policy == "codex":
+                config = yaml.safe_load(documents.get(f"{directory}/agents/openai.yaml", "")) or {}
+                if config.get("policy", {}).get("allow_implicit_invocation") is False:
+                    explicit = re.compile(r"(?<![\w$])\$" + re.escape(skill) + r"(?![\w-])")
+            entries.append((explicit, f"- {skill}: {match.group(1)} ({name})"))
+    return {
+        case["id"]: "\n".join(line for explicit, line in entries
+                              if explicit is None or explicit.search(case["request"]))
+        for case in cases
+    }
 
 
 def case_ids(cases):
@@ -107,7 +123,7 @@ def validate_trial(output):
     return manifest
 
 
-def prepare(root, output, arm, cases, ref=None, expectations=None):
+def prepare(root, output, arm, cases, ref=None, expectations=None, catalog_policy="shared"):
     if output.exists():
         raise ValueError("Use a new output directory; prior trials must remain intact")
     if arm not in {"baseline", "current", "candidate", "minimal", "no-policy"}:
@@ -121,11 +137,11 @@ def prepare(root, output, arm, cases, ref=None, expectations=None):
         expectations = read_json(ROOT / "evals/expectations.json")
     selected_expectations = {case_id: expectations[case_id] for case_id in ids}
     documents, revision = snapshot(root, ref)
-    skill_catalog = catalog(documents)
+    by_case = catalogs(documents if arm != "no-policy" else {}, cases, catalog_policy)
     if arm == "minimal":
         documents = {"POLICY.md": (ROOT / "evals/minimal-policy.md").read_text()}
     elif arm == "no-policy":
-        documents, skill_catalog = {}, ""
+        documents = {}
     output.mkdir(parents=True)
     workspace = output / "workspace"
     workspace.mkdir()
@@ -142,6 +158,7 @@ def prepare(root, output, arm, cases, ref=None, expectations=None):
                   "Use progressive disclosure; you may inspect the catalog to decide routing.")
     prompts = {}
     for case in cases:
+        skill_catalog = by_case[case["id"]]
         prompt = (
             "This is a decision simulation. Do not execute the proposed workflow or "
             "access GitHub, networks, real checkouts, or user settings. Read only this "
@@ -158,7 +175,9 @@ def prepare(root, output, arm, cases, ref=None, expectations=None):
     metadata = {
         "format_version": FORMAT, "evaluation_kind": "decision-simulation",
         "arm": arm, "source_revision": revision, "bundle_sha256": digest(documents),
-        "catalog_sha256": hashlib.sha256(skill_catalog.encode()).hexdigest(),
+        "catalog_policy": catalog_policy,
+        "catalog_sha256": digest(by_case) if catalog_policy == "codex" else
+                          hashlib.sha256(by_case[ids[0]].encode()).hexdigest(),
         "bundle_bytes": sum(len(v.encode()) for v in documents.values()),
         "cases": ids, "prompt_sha256": digest(prompts),
         "case_sha256": digest({case["id"]: case for case in cases}),
@@ -260,6 +279,7 @@ def main():
     prep.add_argument("--output", type=Path, required=True)
     prep.add_argument("--arm", choices=["baseline", "current", "candidate", "minimal", "no-policy"], required=True)
     prep.add_argument("--ref")
+    prep.add_argument("--catalog-policy", choices=["shared", "codex"], default="shared")
     prep.add_argument("--case", action="append")
     execute = sub.add_parser("run")
     execute.add_argument("--output", type=Path, required=True)
@@ -279,7 +299,9 @@ def main():
         selected = [c for c in cases if not args.case or c["id"] in args.case]
         if not selected or (args.case and set(args.case) - {c["id"] for c in selected}):
             parser.error("unknown case ID")
-        print(json.dumps(prepare(args.root, args.output, args.arm, selected, args.ref), indent=2))
+        prepared = prepare(args.root, args.output, args.arm, selected, args.ref,
+                           catalog_policy=args.catalog_policy)
+        print(json.dumps(prepared, indent=2))
     elif args.command == "run":
         runner = args.runner[1:] if args.runner[:1] == ["--"] else args.runner
         if not runner:

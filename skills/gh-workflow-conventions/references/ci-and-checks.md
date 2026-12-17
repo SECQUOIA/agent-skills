@@ -24,7 +24,9 @@ status requests may report the current state without waiting for completion.
 
 1. Resolve current `headRefOid`. After a push, if the rich PR view still shows the
    old head, check the remote branch ref and narrow REST PR head before watching.
-2. Read current-head checks and applicable workflow triggers. Empty checks just
+2. For a PR, use [PR evidence](github-operations.md#pr-evidence) in `checks`
+   mode to classify the current head's rollup. Inspect applicable workflow
+   triggers separately. Empty checks just
    after a push can mean they have not registered; continue polling under the
    completion gate above. A watch exit code is never the verdict.
 3. After every watch, separately read structured state and conclusion for the
@@ -32,10 +34,8 @@ status requests may report the current state without waiting for completion.
    triggered. Do not substitute local tests or a manual dispatch for an absent
    required PR event/context.
 
-`statusCheckRollup` contains both `CheckRun` (`status`, `conclusion`) and
-`StatusContext` (`state`). A completed CheckRun or terminal context state is
-finished; do not treat a context's null `status` as pending forever. The legacy
-combined `/commits/<sha>/status` endpoint omits Actions CheckRuns. Use rollup or
+`checks` interprets CheckRun conclusions and StatusContext states separately.
+The legacy combined `/commits/<sha>/status` endpoint omits Actions CheckRuns. Use rollup or
 `/commits/<sha>/check-runs`; run IDs in check URLs can help when run-list data lags.
 
 For cross-repository PRs, inspect source-fork runs for the exact PR head before
@@ -129,7 +129,9 @@ from siblings cancelled before completing verification. If an unchanged
 reproducible failure would be included in `--failed`, prefer an authorized
 targeted rerun of cancelled jobs using
 `gh run rerun --repo OWNER/REPO --job <databaseId>`, checking the
-dependency scope, or report the remaining coverage gap. Preserve the original
+dependency scope, or report the remaining coverage gap. Inspect the exact job via
+`gh api repos/OWNER/REPO/actions/jobs/<databaseId>` before and after the rerun.
+Refresh the run's latest jobs separately to verify the new attempt. Preserve the original
 failure in the handoff; recovered sibling coverage does not make the workflow green.
 
 For warning-only docs builds changed by the PR, compare relevant warnings with

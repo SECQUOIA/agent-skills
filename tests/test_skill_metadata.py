@@ -129,6 +129,42 @@ class MetadataTests(unittest.TestCase):
                               'Another `<!-- marker:second -->` here.\n')
         self.assertTrue(any("missing.md" in e for e in validator.validate(self.root)))
 
+    def test_markdown_fragments_resolve_in_the_target_document(self):
+        reference = self.skill / "guide here.md"
+        reference.write_text(
+            "# Guide\n## Run `my_tool`!\n## Run my_tool\n## Run my_tool-1\n## [More](#guide) ##\n"
+        )
+        self.write_skill(body=(
+            "## Café\n[local](#caf%C3%A9)\n[code](guide%20here.md#run-my_tool)\n"
+            "[second](<guide here.md#run-my_tool-1>)\n[child](guide%20here.md#run-my_tool-1-1)\n"
+            "[more][link]\n[link]: guide%20here.md#more\n"
+        ))
+        self.assertEqual(validator.validate(self.root, check_anchors=True), [])
+        reference.write_text("# Guide\n## More\n")
+        errors = validator.validate(self.root, check_anchors=True)
+        self.assertEqual(len(errors), 3)
+        self.assertTrue(all("missing Markdown heading" in error for error in errors))
+
+    def test_examples_and_comments_cannot_satisfy_missing_headings(self):
+        self.write_skill(body=(
+            "```md\n## Fenced\n```\n<!--\n## Hidden\n-->\n    # Indented\n`# Inline`\n"
+            "[a](#fenced) [b](#hidden) [c](#indented) [d](#inline)\n"
+            "[external](https://example.invalid/guide.md#missing)\n"
+        ))
+        self.assertEqual(len(validator.validate(self.root, check_anchors=True)), 4)
+        result = subprocess.run([sys.executable, "-B", ROOT / "scripts/validate_skill_metadata.py",
+                                 self.root, "--check-anchors"], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("#hidden", result.stdout)
+
+    def test_anchor_check_respects_private_boundary(self):
+        excluded = self.root.parent / "private.md"
+        excluded.write_bytes(b"\xff")
+        (self.skill / "link.md").symlink_to(excluded)
+        self.write_skill(body="[link](link.md#secret)")
+        errors = validator.validate(self.root, check_anchors=True)
+        self.assertTrue(any("leaves public skills" in error for error in errors))
+
     def test_cli_exit_status(self):
         command = [sys.executable, str(ROOT / "scripts/validate_skill_metadata.py"), str(self.root)]
         self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)

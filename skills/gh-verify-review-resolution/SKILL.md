@@ -8,7 +8,7 @@ metadata:
 
 # GitHub Verify Review Resolution
 
-Assess existing findings at the current head, rather than starting a new review. Read [shared conventions](../gh-workflow-conventions/SKILL.md); use `gh` for GitHub interactions.
+Assess existing findings at the current head, rather than starting a new review. Read [shared conventions](../gh-workflow-conventions/SKILL.md) for GitHub access.
 
 ## Action boundary
 

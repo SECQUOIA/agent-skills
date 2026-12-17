@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import email.utils
+import errno
 import fcntl
 import hashlib
 from html.parser import HTMLParser
@@ -19,14 +21,16 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -64,8 +68,13 @@ REQUIRED_NONEMPTY = {
     "candidate_id", "relevance",
 }
 PAGE_RE = re.compile(r"<!--\s*page\s+(\d+)\s*-->")
-REF_RE = re.compile(r"\[\[([^]\n]+)\]\](?:\s+p\.(\d+)(?:([-–—])(\d+))?)?")
-RANGE_TOKEN_RE = re.compile(r"\[\[([^]\n]+)\]\]\s+p\.([^\s]*[-–—]\d\S*)")
+REF_RE = re.compile(r"\[\[([^]\n]+)\]\]")
+LOCATOR_PREFIX = re.compile(r"\s*pp?\.", re.I)
+# A complete locator may end at Markdown punctuation or a prose em dash.
+LOCATOR = re.compile(
+    r"\s+p\.([0-9]{1,9})(?:([-–—])([0-9]{1,9}))?"
+    r"(?!\s*[-–—]\s*\d)(?=$|\s|[.,;:!?)}\]*\"'~\x60_](?!\d)|—[^\W\d_])"
+)
 GET_INTERVALS = {
     "api.semanticscholar.org": 1.1,
     "api.openalex.org": 0.15,
@@ -73,6 +82,95 @@ GET_INTERVALS = {
     "export.arxiv.org": 3.0,
     "www.ebi.ac.uk": 0.15,
 }
+KB_LOCK_BUSY_EXIT = 75
+DEFAULT_KB_LOCK_TIMEOUT = 30.0
+
+
+class KBLockTimeoutError(TimeoutError):
+    pass
+
+
+class KBLockError(OSError):
+    pass
+
+
+def kb_lock_timeout(override: float | None = None) -> float:
+    raw = os.environ.get("LIT_KB_LOCK_TIMEOUT", "").strip() if override is None else str(override)
+    if not raw:
+        return DEFAULT_KB_LOCK_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"invalid lock timeout: {raw!r}") from exc
+    if value < 0 or value != value or value == float("inf"):
+        raise ValueError(f"lock timeout must be a finite non-negative number: {raw!r}")
+    return value
+
+
+@contextmanager
+def kb_lock(kb: Path, *, shared: bool = False, timeout: float | None = None) -> Iterator[None]:
+    kb_root = kb.absolute()
+    if os.path.islink(kb_root):
+        raise KBLockError(f"{kb_root}: knowledge-base root is a symlink")
+    if not kb_root.is_dir():
+        raise KBLockError(f"{kb_root}: knowledge-base directory is missing")
+    wait_seconds = kb_lock_timeout(timeout)
+    lock_path = kb_root / ".lock"
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        raise KBLockError(f"{lock_path}: cannot open lock file safely ({exc})") from exc
+    locked = False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise KBLockError(f"{lock_path}: lock path must be a regular file")
+        mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(fd, mode)
+                locked = True
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise KBLockTimeoutError(f"KB_BUSY={kb_root}")
+                time.sleep(min(0.05, max(0.005, remaining)))
+            except OSError as exc:
+                if exc.errno in {errno.EACCES, errno.EAGAIN}:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise KBLockTimeoutError(f"KB_BUSY={kb_root}")
+                    time.sleep(min(0.05, max(0.005, remaining)))
+                else:
+                    raise KBLockError(f"{lock_path}: filesystem locking failed ({exc})") from exc
+        yield
+    finally:
+        if locked:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
+
+
+def atomic_write_text(target: Path, content: str) -> None:
+    if target.is_symlink():
+        raise OSError(f"{target}: refusing to overwrite symlink")
+    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def text(value: Any) -> str:
@@ -153,7 +251,7 @@ def kb_papers(kb: Path) -> dict[str, dict[str, Any]]:
     if not root.is_dir():
         return papers
     for note in sorted(root.glob("*/paper.md")):
-        if note.is_symlink():
+        if note.parent.is_symlink() or note.is_symlink():
             continue
         try:
             papers[note.parent.name] = frontmatter(note)
@@ -192,64 +290,150 @@ def kb_structure_errors(kb: Path) -> list[str]:
     staging = kb / ".staging"
     if os.path.islink(staging):
         return [f"{staging}: staging directory is a symlink"]
+    try:
+        ensure_git_ignored(kb)
+    except (ValueError, OSError) as exc:
+        return [f"cannot verify knowledge-base privacy: {exc}"]
     return []
 
 
 def command_init(args: argparse.Namespace) -> int:
     project = args.project.absolute()
     kb = project / "literature"
-    if kb.is_symlink():
-        print(f"ERROR: knowledge-base path is a symlink: {kb}", file=sys.stderr)
-        return 1
-    if kb.exists():
-        print(f"ERROR: knowledge base already exists: {kb}", file=sys.stderr)
-        return 1
     if not project.is_dir():
         print(f"ERROR: project directory does not exist: {project}", file=sys.stderr)
         return 1
-    template = Path(__file__).resolve().parent.parent / "assets" / "kb-template"
-    shutil.copytree(template, kb, symlinks=True)
-    generate_derived(kb, {})
-    ensure_git_ignored(kb)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    dir_fd = os.open(project, dir_flags)
+    locked = False
+    try:
+        try:
+            wait_seconds = kb_lock_timeout(getattr(args, "lock_timeout", None))
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    print(f"KB_BUSY={kb}", file=sys.stderr)
+                    return KB_LOCK_BUSY_EXIT
+                time.sleep(min(0.05, max(0.005, remaining)))
+            except OSError as exc:
+                if exc.errno in {errno.EACCES, errno.EAGAIN}:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        print(f"KB_BUSY={kb}", file=sys.stderr)
+                        return KB_LOCK_BUSY_EXIT
+                    time.sleep(min(0.05, max(0.005, remaining)))
+                else:
+                    print(f"ERROR: {project}: filesystem locking failed ({exc})", file=sys.stderr)
+                    return 1
+        if kb.is_symlink():
+            print(f"ERROR: knowledge-base path is a symlink: {kb}", file=sys.stderr)
+            return 1
+        if kb.exists():
+            print(f"ERROR: knowledge base already exists: {kb}", file=sys.stderr)
+            return 1
+        template = Path(__file__).resolve().parent.parent / "assets" / "kb-template"
+        stage = unique_staging_path(project, ".literature-init")
+        try:
+            shutil.copytree(template, stage, symlinks=True)
+            generate_derived(stage, {})
+            ensure_git_ignored(kb, initialize=True)
+            os.rename(stage, kb)
+        except ValueError as exc:
+            shutil.rmtree(stage, ignore_errors=True)
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        except OSError as exc:
+            shutil.rmtree(stage, ignore_errors=True)
+            if exc.errno in {errno.EEXIST, errno.ENOTEMPTY, errno.EISDIR, errno.ENOTDIR} or kb.exists() or kb.is_symlink():
+                print(f"ERROR: knowledge base already exists: {kb}", file=sys.stderr)
+                return 1
+            print(f"ERROR: could not initialize knowledge base: {exc}", file=sys.stderr)
+            return 1
+        except BaseException:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+    finally:
+        if locked:
+            try:
+                fcntl.flock(dir_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(dir_fd)
     print(f"INITIALIZED={kb}")
     return 0
 
 
-def ensure_git_ignored(kb: Path) -> None:
+def ensure_git_ignored(kb: Path, *, initialize: bool = False) -> None:
+    """Only init may add a rule. Recheck before using an existing Git-backed KB."""
+    kb = kb.resolve()
+    if (kb / ".git").exists():
+        raise ValueError("knowledge base must not be a Git worktree")
+    # Keep Git discovery and user configuration, excluding credentials and any
+    # parent hook's index, worktree or command-specific configuration.
+    settings = (
+        "PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    )
+    env = {key: os.environ[key] for key in settings if key in os.environ}
+    env["LC_ALL"] = "C"
+
+    def git(directory: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(["git", "-C", str(directory), *args], env=env, capture_output=True)
+
+    enclosing_git = any((parent / ".git").exists() for parent in kb.parents)
     try:
-        resolved_kb = kb.resolve()
-        root = Path(subprocess.run(
-            ["git", "-C", str(resolved_kb.parent), "rev-parse", "--show-toplevel"],
-            check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-        ).stdout.strip()).resolve()
-        ignored = subprocess.run(
-            ["git", "-C", str(root), "check-ignore", "--quiet", str(resolved_kb)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        ).returncode == 0
-        if ignored:
-            return
-        entry = resolved_kb.relative_to(root).as_posix().rstrip("/") + "/"
-        ignore_file = root / ".gitignore"
-        try:
-            if ignore_file.is_symlink():
-                raise OSError(f"{ignore_file} is a symlink")
-            existing = ignore_file.read_text(
-                encoding="utf-8", errors="surrogateescape",
-            ) if ignore_file.exists() else ""
-            separator = "" if not existing or existing.endswith("\n") else "\n"
-            with ignore_file.open("a", encoding="utf-8") as handle:
-                handle.write(f"{separator}{entry}\n")
-        except (OSError, UnicodeError, ValueError) as exc:
-            print(f"WARNING: could not update .gitignore: {exc}", file=sys.stderr)
-            return
+        repo = git(kb.parent, "rev-parse", "--show-toplevel")
     except FileNotFoundError:
+        if enclosing_git:
+            raise ValueError(f"Git is required to verify ignore rules for {kb}") from None
         return
-    except OSError as exc:
-        print(f"WARNING: could not update .gitignore: {exc}", file=sys.stderr)
+    if repo.returncode:
+        if b"not a git repository" in repo.stderr and not enclosing_git:
+            return
+        raise ValueError(f"cannot identify enclosing worktree for {kb}")
+    root = Path(os.fsdecode(repo.stdout.removesuffix(b"\n"))).resolve()
+    relative = kb.relative_to(root).as_posix()
+    if "\n" in relative or "\r" in relative:
+        raise ValueError("knowledge-base path contains a line break")
+    tracked = git(root, "--literal-pathspecs", "ls-files", "-z", "--", relative)
+    if tracked.returncode or tracked.stdout:
+        raise ValueError(f"{relative} contains tracked files or Git could not verify the index")
+
+    def protected() -> bool:
+        for suffix in ("/", "/inbox/example-paper.pdf"):
+            result = git(root, "check-ignore", "--quiet", "--", relative + suffix)
+            if result.returncode == 1:
+                return False
+            if result.returncode:
+                raise ValueError(f"git check-ignore failed for {relative}")
+        return True
+
+    if protected():
         return
-    except (subprocess.SubprocessError, ValueError):
-        return
-    print(f"ADDED_GITIGNORE={entry}")
+    if initialize:
+        entry = ("/" if "/" in relative else "") + re.sub(r"([\\*?\[\]])", r"\\\1", relative) + "/"
+        ignore_file = root / ".gitignore"
+        if ignore_file.is_symlink():
+            raise ValueError(f"will not update symlink {ignore_file}")
+        with ignore_file.open("a+b") as handle:
+            if handle.tell():
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    handle.write(b"\n")
+            handle.write(os.fsencode(entry) + b"\n")
+        if protected():
+            print(f"ADDED_GITIGNORE={entry}")
+            return
+    raise ValueError(f"Git can see {relative}. Verify the enclosing ignore rules before proceeding.")
 
 
 def merge_group(records: list[dict[str, Any]], indexes: list[int]) -> dict[str, Any]:
@@ -348,9 +532,29 @@ def command_dedup(args: argparse.Namespace) -> int:
     groups: dict[int, list[int]] = defaultdict(list)
     for index in range(len(records)):
         groups[find(index)].append(index)
-    candidates = [merge_group(records, indexes) for _, indexes in sorted(groups.items(), key=lambda item: min(item[1]))]
+    candidates = []
+    for indexes in groups.values():
+        conflicts = {}
+        for key, normalize in (("doi", normalize_doi), ("arxiv", normalize_arxiv)):
+            values = {normalize(records[i].get(key)) for i in indexes} - {""}
+            if len(values) > 1:
+                conflicts[key] = sorted(values)
+        if conflicts:
+            # Retain the entire connected component, including ambiguous bridge rows.
+            print(f"WARNING: conflicting identifiers {conflicts}", file=sys.stderr)
+            candidates.extend(dict(records[i], identifier_conflict=conflicts) for i in indexes)
+        else:
+            candidates.append(merge_group(records, indexes))
 
-    papers = kb_papers(args.kb)
+    try:
+        with kb_lock(args.kb, shared=True, timeout=getattr(args, "lock_timeout", None)):
+            papers = kb_papers(args.kb)
+    except KBLockTimeoutError as exc:
+        print(str(exc), file=sys.stderr)
+        return KB_LOCK_BUSY_EXIT
+    except (KBLockError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     kb_dois, kb_arxivs, kb_titles = identity_maps(papers)
     for number, candidate in enumerate(candidates, 1):
         candidate["id"] = f"{args.prefix}-N{number:03d}"
@@ -905,7 +1109,7 @@ def build_package(kb: Path, candidate: dict[str, Any], reason: str, slug: str,
             raise ValueError("staging directory is a symlink")
         staging_root.mkdir(exist_ok=True)
         stage = unique_staging_path(staging_root, slug)
-        stage.mkdir()
+        stage.mkdir(parents=True)
         temp_source = stage / "download"
         file_value = text(candidate.get("file"))
         if file_value:
@@ -993,10 +1197,30 @@ def build_package(kb: Path, candidate: dict[str, Any], reason: str, slug: str,
         note_content = paper_note(metadata)
         (stage / "paper.md").write_text(note_content, encoding="utf-8")
         destination = kb / "papers" / slug
+        archive = {}
         if promotion:
-            existing_content = (destination / "paper.md").read_text(encoding="utf-8")
+            prior = destination / "paper.md"
+            prior_bytes = prior.read_bytes()
+            existing_content = prior_bytes.decode("utf-8")
+            history = kb / ".history"
+            if history.is_symlink():
+                raise ValueError("note history directory is a symlink")
+            history.mkdir(mode=0o700, exist_ok=True)
+            # Save the exact old note before swapping packages. Never re-use old
+            # locators or read status for a newly extracted source.
+            fd, name = tempfile.mkstemp(dir=history, prefix=f"{slug}-", suffix=".md")
+            try:
+                with os.fdopen(fd, "wb") as backup:
+                    backup.write(prior_bytes)
+                    backup.flush()
+                    os.fsync(backup.fileno())
+            except BaseException:
+                Path(name).unlink(missing_ok=True)
+                raise
+            archive["previous_note"] = str(Path(".history") / Path(name).name)
             if note_body(existing_content) != note_body(note_content):
-                print(f"WARNING: {slug}: replacing existing note body", file=sys.stderr)
+                print(f"WARNING: {slug}: replacing existing note body, "
+                      f"saved {archive['previous_note']}", file=sys.stderr)
             old = unique_staging_path(staging_root, f"{slug}-old")
             os.rename(destination, old)
             try:
@@ -1016,7 +1240,7 @@ def build_package(kb: Path, candidate: dict[str, Any], reason: str, slug: str,
             "source_url": source_info.get("source_url", ""),
             "http_status": source_info.get("http_status", ""),
             "sha256": source_info.get("source_sha256", ""),
-            "retrieval_reason": source_info.get("retrieval_note", ""),
+            "retrieval_reason": source_info.get("retrieval_note", ""), **archive,
         }
     except BaseException:
         if stage is not None:
@@ -1039,7 +1263,6 @@ def command_ingest(args: argparse.Namespace) -> int:
     try:
         candidates = read_jsonl(args.candidates)
         decisions = read_jsonl(args.decisions)
-        prior_results = read_jsonl(args.results) if args.results.exists() else []
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -1080,6 +1303,33 @@ def command_ingest(args: argparse.Namespace) -> int:
             print(f"ERROR: {error}", file=sys.stderr)
         return 1
 
+    try:
+        with kb_lock(args.kb, shared=False, timeout=getattr(args, "lock_timeout", None)):
+            structure_errors = kb_structure_errors(args.kb)
+            if structure_errors:
+                for error in structure_errors:
+                    print(f"ERROR: {error}", file=sys.stderr)
+                return 1
+            try:
+                prior_results = read_jsonl(args.results) if args.results.exists() else []
+            except ValueError as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            return _ingest_locked(args, candidates, by_id, prior_results)
+    except KBLockTimeoutError as exc:
+        print(str(exc), file=sys.stderr)
+        return KB_LOCK_BUSY_EXIT
+    except (KBLockError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def _ingest_locked(
+    args: argparse.Namespace,
+    candidates: list[dict[str, Any]],
+    by_id: dict[str, list[dict[str, Any]]],
+    prior_results: list[dict[str, Any]],
+) -> int:
     papers = kb_papers(args.kb)
     doi_map, arxiv_map, _ = identity_maps(papers)
     hashes = {text(data.get("source_sha256")): slug for slug, data in papers.items() if text(data.get("source_sha256"))}
@@ -1100,6 +1350,9 @@ def command_ingest(args: argparse.Namespace) -> int:
             reason = text(decision.get("reason"))
             if not decision["accept"]:
                 record = result_record(candidate_id, "rejected", reason)
+            elif candidate.get("identifier_conflict"):
+                record = result_record(candidate_id, "error", "resolve conflicting identifiers before ingest")
+                exit_code = 1
             else:
                 promotion_slug = text(candidate.get("slug"))
                 if promotion_slug and not (text(candidate.get("file")) or text(candidate.get("oa_url"))):
@@ -1135,6 +1388,7 @@ def command_ingest(args: argparse.Namespace) -> int:
                             candidate_for_build[key] = candidate[key]
                     for key in ("id", "file", "slug"):
                         candidate_for_build[key] = candidate.get(key, "")
+                    corrections = candidate.get("previous_identifiers", {})
                     conflict = ""
                     for key, normalizer, owners in (
                         ("doi", normalize_doi, doi_map),
@@ -1145,6 +1399,12 @@ def command_ingest(args: argparse.Namespace) -> int:
                         if owner and owner != slug:
                             conflict = f"promotion {key} is already owned by {owner}"
                             break
+                        old = normalizer(existing.get(key))
+                        if old and identifier != old and (
+                            not isinstance(corrections, dict) or normalizer(corrections.get(key)) != old
+                        ):
+                            conflict = f"promotion changes existing {key} without matching previous_identifiers"
+                            break
                     if conflict:
                         record = result_record(candidate_id, "error", conflict, promotion_slug)
                         exit_code = 1
@@ -1154,12 +1414,21 @@ def command_ingest(args: argparse.Namespace) -> int:
                 else:
                     doi = normalize_doi(candidate.get("doi"))
                     arxiv = normalize_arxiv(candidate.get("arxiv"))
-                    owner = (doi_map.get(doi) if doi else None) or (arxiv_map.get(arxiv) if arxiv else None)
-                    if owner:
-                        record = result_record(candidate_id, "already_in_kb", reason, owner,
-                                               access=text(papers[owner].get("access")), fulltext=text(papers[owner].get("fulltext")))
+                    owners = {doi_map.get(doi), arxiv_map.get(arxiv)} - {None}
+                    if owners:
+                        owner = sorted(owners)[0]
+                        existing = papers[owner]
+                        old_doi = normalize_doi(existing.get("doi"))
+                        old_arxiv = normalize_arxiv(existing.get("arxiv"))
+                        if (len(owners) > 1 or (doi and old_doi and doi != old_doi)
+                                or (arxiv and old_arxiv and arxiv != old_arxiv)):
+                            record = result_record(candidate_id, "error", "identifiers conflict with existing work", owner)
+                            exit_code = 1
+                        else:
+                            record = result_record(candidate_id, "already_in_kb", reason, owner,
+                                                   access=text(existing.get("access")), fulltext=text(existing.get("fulltext")))
                         output.write(json.dumps(record, ensure_ascii=False) + "\n")
-                        print(f"{candidate_id} already_in_kb {owner}")
+                        print(f"{candidate_id} {record['result']} {owner}")
                         continue
                     slug = make_slug(candidate, occupied)
                     candidate_for_build = candidate
@@ -1225,9 +1494,14 @@ def generate_derived(kb: Path, papers: dict[str, dict[str, Any]]) -> None:
                     if text(data.get("url")):
                         details.append(text(data.get("url")))
                     suffix = f" {'; '.join(details)}" if details else ""
-                lines.append(f"- [[{slug}]] — {text(data.get('title'))} — {text(data.get('authors'))} ({text(data.get('year'))}), {text(data.get('venue'))}.{suffix}")
+                authors = text(data.get("authors"))
+                year = text(data.get("year"))
+                byline = f"{authors} ({year})".strip() if year else authors
+                publication = ", ".join(filter(None, (byline, text(data.get("venue")))))
+                entry = " — ".join(filter(None, (f"- [[{slug}]]", text(data.get("title")), publication)))
+                lines.append(entry + ("" if entry.endswith((".", "?", "!")) else ".") + suffix)
         lines.append("")
-    (kb / "index.md").write_text("\n".join(lines), encoding="utf-8")
+    atomic_write_text(kb / "index.md", "\n".join(lines))
 
     entries: list[str] = []
     kinds = {
@@ -1259,7 +1533,7 @@ def generate_derived(kb: Path, papers: dict[str, dict[str, Any]]) -> None:
             fields.append(("url", text(data.get("url"))))
         entry = [f"@{kind}{{{slug},"] + [f"  {key} = {{{value}}}," for key, value in fields] + ["}"]
         entries.append("\n".join(entry))
-    (kb / "references.bib").write_text("\n\n".join(entries) + ("\n" if entries else ""), encoding="utf-8")
+    atomic_write_text(kb / "references.bib", "\n\n".join(entries) + ("\n" if entries else ""))
 
 
 def rate_lock(host: str, interval: float, cooldown: float | None = None) -> None:
@@ -1421,6 +1695,27 @@ def command_get(args: argparse.Namespace) -> int:
 
 def command_check(args: argparse.Namespace) -> int:
     kb = args.kb.absolute()
+    structure_errors = kb_structure_errors(kb)
+    if structure_errors:
+        for error in structure_errors:
+            print(f"ERROR: {error}")
+        print("WARNING: unread packages: 0")
+        print(f"KB_CHECK=errors={len(structure_errors)}")
+        print("UNREAD=0")
+        print("READ_UNCITED=0")
+        return 1
+    try:
+        with kb_lock(kb, shared=False, timeout=getattr(args, "lock_timeout", None)):
+            return _check_locked(kb)
+    except KBLockTimeoutError as exc:
+        print(str(exc), file=sys.stderr)
+        return KB_LOCK_BUSY_EXIT
+    except (KBLockError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def _check_locked(kb: Path) -> int:
     errors: list[str] = []
     warnings: list[str] = []
     papers: dict[str, dict[str, Any]] = {}
@@ -1512,7 +1807,10 @@ def command_check(args: argparse.Namespace) -> int:
             elif fulltext_value != "none" and not fulltext_path.is_file():
                 errors.append(f"papers/{slug}: fulltext {fulltext_value} but fulltext.md is missing")
             if fulltext_path.is_file() and not fulltext_path.is_symlink():
-                markers = [int(value) for value in PAGE_RE.findall(fulltext_path.read_text(encoding="utf-8", errors="replace"))]
+                extraction = fulltext_path.read_text(encoding="utf-8", errors="replace")
+                if data.get("status") == "read" and not PAGE_RE.sub("", extraction).strip():
+                    errors.append(f"papers/{slug}/fulltext.md: read package has no extracted content")
+                markers = [int(value) for value in PAGE_RE.findall(extraction)]
                 if not markers:
                     errors.append(f"papers/{slug}/fulltext.md: no page markers")
                 elif markers != list(range(1, len(markers) + 1)):
@@ -1536,23 +1834,35 @@ def command_check(args: argparse.Namespace) -> int:
             documents.extend(found)
             synthesis_documents.extend(found)
     synthesis_citations: set[str] = set()
+    note_pages: dict[str, set[int]] = defaultdict(set)
     for document in documents:
         relative = document.relative_to(kb)
         body = document.read_text(encoding="utf-8", errors="replace")
-        for match in RANGE_TOKEN_RE.finditer(body):
-            token = match.group(2).rstrip(".,;:)]}`*\"'_~")
-            if not re.fullmatch(r"\d+[-–—]\d+", token):
-                errors.append(f"{relative}: [[{match.group(1)}]] has a malformed page range")
+        if document not in synthesis_documents:
+            body = note_body(body)
         for match in REF_RE.finditer(body):
-            slug, start, separator, end = match.groups()
+            slug = match.group(1)
             if document in synthesis_documents:
                 synthesis_citations.add(slug)
             if slug not in papers:
                 errors.append(f"{relative}: [[{slug}]] does not resolve")
                 continue
-            if start and document in synthesis_documents and text(papers[slug].get("status")) != "read":
+            if not LOCATOR_PREFIX.match(body, match.end()):
+                continue
+            own_note = document == kb / "papers" / slug / "paper.md"
+            locator = LOCATOR.match(body, match.end())
+            if not locator:
+                if (own_note and papers[slug].get("status") == "unread"
+                        and body.startswith(" p.N\x60", match.end())):
+                    continue
+                errors.append(f"{relative}: [[{slug}]] has a malformed page range or locator")
+                continue
+            start, separator, end = locator.groups()
+            if own_note:
+                note_pages[slug].add(int(start))
+            if document in synthesis_documents and text(papers[slug].get("status")) != "read":
                 errors.append(f"{relative}: [[{slug}]] page citation requires status read")
-            if start and (int(start) < 1 or int(start) > page_counts.get(slug, 0)):
+            if not 1 <= int(start) <= page_counts.get(slug, 0):
                 errors.append(f"{relative}: [[{slug}]] p.{start} exceeds {page_counts.get(slug, 0)} pages")
             if separator and end:
                 if int(start) >= int(end):
@@ -1569,10 +1879,7 @@ def command_check(args: argparse.Namespace) -> int:
             errors.append(f"papers/{slug}/paper.md: status read requires full text")
         if "<!-- unread -->" in body or re.search(r"(?m)^Unread\.\s*$", body):
             errors.append(f"papers/{slug}/paper.md: status read still contains the unread placeholder")
-        located_pages = {
-            int(start) for target, start, _separator, _end in REF_RE.findall(body)
-            if target == slug and start
-        }
+        located_pages = note_pages[slug]
         page_count = page_counts.get(slug, 0)
         if page_count == 1 and not located_pages:
             errors.append(f"papers/{slug}/paper.md: status read requires a p.1 locator")
@@ -1608,6 +1915,7 @@ def parser() -> argparse.ArgumentParser:
         description="Initialize a project knowledge base.",
     )
     init_parser.add_argument("project", type=Path, help="project directory")
+    init_parser.add_argument("--lock-timeout", type=float, default=None, help="seconds to wait for the project lock")
     init_parser.set_defaults(function=command_init)
     dedup_parser = commands.add_parser(
         "dedup", help="deduplicate researcher lane files",
@@ -1616,6 +1924,7 @@ def parser() -> argparse.ArgumentParser:
     dedup_parser.add_argument("--kb", type=Path, required=True, help="knowledge-base directory")
     dedup_parser.add_argument("--prefix", required=True, help="stable candidate ID prefix")
     dedup_parser.add_argument("--out", type=Path, required=True, help="output candidates JSON Lines file")
+    dedup_parser.add_argument("--lock-timeout", type=float, default=None, help="seconds to wait for the KB lock")
     dedup_parser.add_argument("lanes", type=Path, nargs="+", help="researcher lane JSON Lines files")
     dedup_parser.set_defaults(function=command_dedup)
     ingest_parser = commands.add_parser(
@@ -1626,12 +1935,14 @@ def parser() -> argparse.ArgumentParser:
     ingest_parser.add_argument("--candidates", type=Path, required=True, help="deduplicated candidates JSON Lines file")
     ingest_parser.add_argument("--decisions", type=Path, required=True, help="adjudication decisions JSON Lines file")
     ingest_parser.add_argument("--results", type=Path, required=True, help="append-only results JSON Lines file")
+    ingest_parser.add_argument("--lock-timeout", type=float, default=None, help="seconds to wait for the KB lock")
     ingest_parser.set_defaults(function=command_ingest)
     check_parser = commands.add_parser(
         "check", help="validate and regenerate derived files",
         description="Validate the knowledge base and regenerate derived files.",
     )
     check_parser.add_argument("kb", type=Path, help="knowledge-base directory")
+    check_parser.add_argument("--lock-timeout", type=float, default=None, help="seconds to wait for the KB lock")
     check_parser.set_defaults(function=command_check)
     get_parser = commands.add_parser(
         "get", help="make a paced scholarly HTTP GET",

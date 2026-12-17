@@ -22,21 +22,28 @@ committing, or discarding it. Sync never pushes, reviews, or merges PRs.
 ## Refresh installs
 
 Record the pre-sync skill directory set and compare it with the resulting head.
-Inspect actual installed roots and mode; use the installer's documented root
-selection rather than assuming one client-specific directory.
+From the managed clone, run `python3 -B scripts/manage_installation.py status --json`
+before and after refresh with the installation's discovery options. Inspect each
+client's root, linked or copied entries, drift and hook modes. Check `hook_parity`
+separately from file currency. Report incomplete or disabled handlers and distinguish
+configuration from a verified live event. Exit 1 reports
+drift, including new or retired skills. Resolve inspection errors before choosing
+an installation target. Older clones without `status` need the same checks by hand.
 
 - Symlink installs follow existing source files. Run the installer when skills
   were added or removed. It removes only retired links demonstrably owned by this
   clone; foreign entries remain untouched.
-- Copy installs require `./install.sh --copy` after changes under `skills/`.
-  The installer preserves retired owned copies in backups outside discovery.
-  Preserve the selected root and mode. Report failures and stale targets;
-  do not partially reinstall by hand.
+- Refresh copies after changes under `skills/` or when status reports
+  `needs_copy`. Preserve the selected roots and modes. Run `./install.sh`
+  for automatic Antigravity copies shared with T3 when Codex and Claude
+  use links. Use `./install.sh --copy` when all clients use copies. The
+  installer backs up retired copies outside discovery. Report failures and
+  stale targets without partially reinstalling by hand.
 - Do not install or change lifecycle-hook configuration without a separate request.
   Updating a symlinked runner changes its implementation without changing hooks.
   Check owned lifecycle-hook parity across the user's installed agent roots
-  (`Codex`, `Claude`, `Antigravity`) and report any missing client or mode
-  mismatch so a partial opt-in does not go unnoticed.
+  (`Codex`, `Claude`, `Antigravity`), including separate `t3_profiles` hook
+  settings. Report any missing client or mode mismatch.
 - For private local skills, check link parity across the user's installed agent
   roots. Create missing links only to the existing ignored source and remove only
   its dangling links. Never copy private contents into tracked/shared directories

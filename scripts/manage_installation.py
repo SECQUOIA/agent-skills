@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Install SECQUOIA skills without duplicate discovery or replacing foreign entries.
+"""Inspect, install or remove SECQUOIA skills without replacing foreign entries.
 
 Fresh default installs use ~/.agents/skills. Existing legacy installs and explicit
 custom CODEX_HOME roots keep their location. Hooks always live in CODEX_HOME.
 Antigravity skills install to ~/.gemini/config/skills when ~/.gemini exists or
---antigravity-hooks is requested. Copy ownership is recorded per skill; unmarked
-copies require manual inspection.
+--antigravity-hooks is requested. When T3 forwards to that directory, install
+owned copies there. Unmarked copies require manual inspection.
 """
 
 from __future__ import annotations
@@ -136,6 +136,23 @@ def unique_roots(paths: list[Path]) -> list[Path]:
     return result
 
 
+def t3_antigravity_profiles(user_home: Path, skills_root: Path) -> list[Path]:
+    """T3 can forward skills to the global root but keep hooks per profile."""
+    base = user_home / ".t3/userdata/providers/antigravity"
+    root = skills_root.resolve()
+    profiles = []
+    for link in sorted(base.glob("*/config/skills")):
+        if not link.is_symlink() or link.parent.is_symlink() or link.parent.parent.is_symlink():
+            continue
+        try:
+            if link.resolve() == root:
+                profiles.append(link.parent)
+        except (OSError, RuntimeError):
+            # An inaccessible or looping link cannot establish a shared root.
+            continue
+    return profiles
+
+
 def codex_root(
     *,
     user_home: Path,
@@ -198,7 +215,7 @@ def prune_bytecode(root: Path) -> None:
 
 
 def fingerprint(path: Path) -> str:
-    """Compare copy contents, excluding installer bookkeeping and Python caches."""
+    """Compare content and file executability, excluding bookkeeping and caches."""
     digest = hashlib.sha256()
     for item in sorted(path.rglob("*")):
         relative = item.relative_to(path)
@@ -211,7 +228,7 @@ def fingerprint(path: Path) -> str:
         if item.is_symlink():
             digest.update(b"link:" + os.readlink(item).encode())
         elif item.is_file():
-            digest.update(b"file:" + item.read_bytes())
+            digest.update(b"file:" + bytes([item.stat().st_mode & 0o111]) + item.read_bytes())
         elif item.is_dir():
             digest.update(b"directory")
         else:
@@ -285,6 +302,7 @@ def run_hooks(
     *,
     antigravity_home: Path | None = None,
     antigravity_skills: Path | None = None,
+    shared_profiles: Sequence[Path] = (),
 ) -> None:
     relative = Path("apply-conversation-lessons/scripts/encounter_ledger.py")
     source_script = repo / "skills" / relative
@@ -319,14 +337,18 @@ def run_hooks(
                 *script_options([claude_home / "skills"]),
             ],
         ]
-        if antigravity_home is not None:
+        # Removing the shared runner would strand hooks in linked T3 profiles.
+        # Never edit another profile on installation, or follow a hooks-file link.
+        homes = [antigravity_home] if antigravity_home is not None else []
+        homes.extend(p for p in shared_profiles if not (p / "hooks.json").is_symlink())
+        for home in unique_roots(homes):
             roots = [antigravity_skills] if antigravity_skills else []
             commands.append(
                 [
                     str(source_script),
                     "uninstall-antigravity-hooks",
                     "--hooks-path",
-                    str(antigravity_home / "hooks.json"),
+                    str(home / "hooks.json"),
                     *script_options(roots),
                 ]
             )
@@ -386,7 +408,7 @@ def run_hooks(
 
 
 class HookConfigState(NamedTuple):
-    status: str  # "configured", "absent", "disabled", "foreign", "malformed_handler", "invalid"
+    status: str  # configured, incomplete, absent, disabled, foreign, malformed_handler, invalid
     mode: str | None = None
     detail: str | None = None
     owned_modes: tuple[str, ...] = ()
@@ -450,6 +472,48 @@ def _classify_handler_command(
     return ("owned", mode)
 
 
+def expected_matchers(agent: str) -> dict[str, str | None]:
+    """Mirror the events installed by the encounter runner for each client."""
+    if agent == "antigravity":
+        return {"PreToolUse": "run_command", "PostToolUse": "run_command",
+                "SessionStart": None, "Stop": None}
+    shell = "Bash" if agent == "claude" else "^Bash$"
+    events = {
+        "PreToolUse": shell, "PostToolUse": shell, "Stop": None,
+        "SessionStart": "startup|resume|clear", "UserPromptSubmit": None,
+    }
+    if agent == "claude":
+        events.update(PostToolUseFailure=shell, SessionStart="startup|resume|clear|fork",
+                      SubagentStop=None, StopFailure=None, SessionEnd=None)
+    return events
+
+
+def matches_handler(command: str, agent: str, event: str) -> bool:
+    tokens = shlex.split(command)
+    if not _extract_hook_runner(tokens):
+        return False
+    interpreter = shutil.which(tokens[0])
+    if not interpreter or not re.fullmatch(
+        r"(?:python|pypy)(?:3(?:\.\d+)?t?)?(?:\.exe)?", Path(interpreter).name, re.I
+    ):
+        return False
+
+    # Recognize only the installer arguments. Extra flags such as --help can
+    # exit successfully without processing any event. Never run a config to inspect it.
+    args = iter(tokens[tokens.index("hook") + 1:])
+    options = {}
+    for token in args:
+        key, sep, value = token.partition("=")
+        if key in options:
+            return False
+        options[key] = value if sep else next(args, None)
+    mode = options.pop("--mode", None)
+    expected = {"--agent": agent, "--installation-id": HOOK_INSTALLATION_ID}
+    if agent == "antigravity":
+        expected["--event"] = event
+    return mode in {"audit", "enforce"} and options == expected
+
+
 def inspect_hook_config(
     path: Path,
     *,
@@ -482,57 +546,47 @@ def inspect_hook_config(
     foreign_modes: set[str] = set()
     malformed_cmd = False
 
+    agent = "antigravity" if antigravity else ("claude" if path.name == "settings.json" else "codex")
+    expected = expected_matchers(agent)
+    coverage: dict[str, int] = {}
+    disabled_all = document.get("disableAllHooks") is True
     if antigravity:
-        for spec in document.values():
-            if not isinstance(spec, dict):
-                continue
-            is_disabled = spec.get("enabled") is False
-            for items in spec.values():
-                if not isinstance(items, list):
-                    continue
-                for item in items:
-                    if not isinstance(item, dict):
-                        continue
-                    handlers = item.get("hooks") if isinstance(item.get("hooks"), list) else [item]
-                    for handler in handlers:
-                        if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                            kind, mode = _classify_handler_command(
-                                handler["command"], allowed_scripts
-                            )
-                            if kind == "owned" and mode:
-                                if is_disabled:
-                                    disabled_modes.add(mode)
-                                else:
-                                    owned_modes.add(mode)
-                            elif kind == "foreign" and mode:
-                                if is_disabled:
-                                    disabled_modes.add(mode)
-                                else:
-                                    foreign_modes.add(mode)
-                            elif kind == "malformed":
-                                malformed_cmd = True
+        specs = [spec for spec in document.values() if isinstance(spec, dict)]
     else:
-        if "hooks" in document and not isinstance(document["hooks"], dict):
+        hooks = document.get("hooks", {})
+        if not isinstance(hooks, dict):
             return HookConfigState("invalid", detail="'hooks' field must be a JSON object")
-        hooks = document.get("hooks")
-        if isinstance(hooks, dict):
-            for groups in hooks.values():
-                if not isinstance(groups, list):
+        specs = [hooks]
+    for spec in specs:
+        for event, groups in spec.items():
+            if not isinstance(groups, list):
+                continue
+            for group in groups:
+                if not isinstance(group, dict):
                     continue
-                for group in groups:
-                    if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                handlers = group.get("hooks", [group] if antigravity else [])
+                if not isinstance(handlers, list):
+                    continue
+                for handler in handlers:
+                    if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
                         continue
-                    for handler in group["hooks"]:
-                        if isinstance(handler, dict) and isinstance(handler.get("command"), str):
-                            kind, mode = _classify_handler_command(
-                                handler["command"], allowed_scripts
-                            )
-                            if kind == "owned" and mode:
-                                owned_modes.add(mode)
-                            elif kind == "foreign" and mode:
-                                foreign_modes.add(mode)
-                            elif kind == "malformed":
+                    command = handler["command"]
+                    kind, mode = _classify_handler_command(command, allowed_scripts)
+                    if kind == "malformed":
+                        malformed_cmd = True
+                    elif kind in {"owned", "foreign"} and mode:
+                        if disabled_all or any(x.get("enabled") is False for x in (spec, group, handler)):
+                            disabled_modes.add(mode)
+                        elif kind == "foreign":
+                            foreign_modes.add(mode)
+                        else:
+                            owned_modes.add(mode)
+                            if (event not in expected or group.get("matcher") != expected[event]
+                                    or handler.get("type") != "command"
+                                    or not matches_handler(command, agent, event)):
                                 malformed_cmd = True
+                            else:
+                                coverage[event] = coverage.get(event, 0) + 1
 
     owned_tuple = tuple(sorted(owned_modes))
     foreign_tuple = tuple(sorted(foreign_modes))
@@ -540,6 +594,12 @@ def inspect_hook_config(
 
     if owned_tuple:
         details: list[str] = []
+        missing = sorted(expected.keys() - coverage.keys())
+        duplicates = sorted(name for name, count in coverage.items() if count > 1)
+        if missing:
+            details.append("missing or mismatched events: " + ", ".join(missing))
+        if duplicates:
+            details.append("duplicate handlers: " + ", ".join(duplicates))
         if foreign_tuple:
             details.append(
                 f"also has other-checkout/missing-runner handler(s): {'/'.join(foreign_tuple)}"
@@ -547,7 +607,7 @@ def inspect_hook_config(
         if malformed_cmd:
             details.append("also has malformed SECQUOIA hook command")
         return HookConfigState(
-            "configured",
+            "incomplete" if missing or duplicates or malformed_cmd else "configured",
             mode="/".join(owned_tuple),
             detail="; ".join(details) if details else None,
             owned_modes=owned_tuple,
@@ -578,7 +638,7 @@ def inspect_hook_config(
         return HookConfigState(
             "disabled",
             mode="/".join(disabled_tuple),
-            detail="enabled: false",
+            detail="disableAllHooks: true" if disabled_all else "enabled: false",
             disabled_modes=disabled_tuple,
         )
     return HookConfigState("absent")
@@ -664,14 +724,13 @@ def _format_repair_target(name: str, path: Path, state: HookConfigState) -> str:
     return f"{name} ({path}: mode={state.mode})"
 
 
-def report_hook_parity(
+def inspect_client_hooks(
     codex_home: Path,
     claude_home: Path,
     antigravity_home: Path | None,
     *,
-    base_install_args: Sequence[str] = (),
     allowed_scripts_by_client: dict[str, set[Path] | None] | None = None,
-) -> None:
+) -> list[tuple[str, str, Path, HookConfigState]]:
     allowed_map = allowed_scripts_by_client or {}
     targets: list[tuple[str, str, Path, bool]] = [
         ("Codex", "--codex-hooks", codex_home / "hooks.json", False),
@@ -681,7 +740,7 @@ def report_hook_parity(
         targets.append(
             ("Antigravity", "--antigravity-hooks", antigravity_home / "hooks.json", True)
         )
-    inspected = [
+    return [
         (
             name,
             hook_flag,
@@ -694,6 +753,20 @@ def report_hook_parity(
         )
         for name, hook_flag, path, is_agy in targets
     ]
+
+
+def report_hook_parity(
+    codex_home: Path,
+    claude_home: Path,
+    antigravity_home: Path | None,
+    *,
+    base_install_args: Sequence[str] = (),
+    allowed_scripts_by_client: dict[str, set[Path] | None] | None = None,
+) -> None:
+    inspected = inspect_client_hooks(
+        codex_home, claude_home, antigravity_home,
+        allowed_scripts_by_client=allowed_scripts_by_client,
+    )
     invalid = [
         (name, hook_flag, path, state)
         for name, hook_flag, path, state in inspected
@@ -711,6 +784,8 @@ def report_hook_parity(
         if state.status != "invalid"
     ]
     for name, _, path, state in valid_clients:
+        if state.status == "disabled" and state.detail == "disableAllHooks: true":
+            print(f"Hook parity warning: {name} disables all hooks. Reinstalling preserves disableAllHooks.")
         if state.has_malformed_handler:
             print(
                 f"Hook parity warning: malformed SECQUOIA hook command in {name} ({path})."
@@ -837,7 +912,7 @@ def install(
     repo: Path,
     sources: list[Path],
     targets: list[Path],
-    copy: bool,
+    copy_roots: set[Path],
     source_roots: list[Path] | None = None,
 ) -> None:
     # Check every target before making any change, including Claude conflicts.
@@ -855,6 +930,7 @@ def install(
         prune_bytecode(source_root)
     for root in targets:
         prune_retired(root, roots)
+        copy = root in copy_roots
         print(f"Installing into {root} ({'copy' if copy else 'symlink'}).")
         for source in sources:
             install_skill(source, root, copy=copy, revision=revision)
@@ -896,9 +972,94 @@ def uninstall(
             print(f"Removed {destination}")
 
 
+def installation_status(
+    repo: Path, sources: list[Path], source_roots: list[Path],
+    roots: dict[str, Path], codex_home: Path, claude_home: Path,
+    antigravity_home: Path | None, *, as_json: bool, t3_profiles: Sequence[Path] = (),
+) -> int:
+    """Inspect the installer's own destinations without invoking any install step."""
+    if not sources:
+        raise ValueError("No source skills found")
+    inspected = inspect_client_hooks(
+        codex_home, claude_home, antigravity_home,
+        allowed_scripts_by_client={
+            name: owned_hook_scripts(repo, [root]) for name, root in roots.items()
+        },
+    )
+    clients = {}
+    current = True
+    modes = set()
+    states = [state for _, _, _, state in inspected]
+    for name, _, _, hooks in inspected:
+        root = roots[name]
+        entries = {}
+        for source in sources:
+            target = root / source.name
+            if not present(target):
+                state = "missing"
+            elif not owned(target, source):
+                state = "foreign"
+            elif target.is_symlink():
+                state = "needs_copy" if name == "Antigravity" and t3_profiles else "linked"
+            elif fingerprint(target) != fingerprint(source):
+                state = "changed_copy"
+            else:
+                state = "copied"
+            entries[source.name] = state
+        retired = [path.name for path in retired_entries(root, source_roots)]
+        matched = sum(state in {"linked", "copied"} for state in entries.values())
+        current = current and matched == len(sources) and not retired
+        modes.update(hooks.owned_modes)
+        clients[name] = {
+            "root": str(root), "matched": matched, "skills": entries,
+            "retired": retired, "hooks": hooks._asdict(),
+        }
+
+    # The profile's skill directory is an alias. Its hooks.json is independent.
+    for profile in t3_profiles:
+        if profile == antigravity_home:
+            continue
+        hooks = inspect_hook_config(
+            profile / "hooks.json", antigravity=True,
+            allowed_scripts=owned_hook_scripts(repo, [profile / "skills"]),
+        )
+        clients["Antigravity"].setdefault("t3_profiles", []).append(
+            {"home": str(profile), "hooks": hooks._asdict()}
+        )
+        states.append(hooks)
+        modes.update(hooks.owned_modes)
+    if all(state.status == "absent" for state in states):
+        parity = "absent"
+    elif not all(_is_healthy_owned(state) for state in states):
+        parity = "inspect"
+    else:
+        parity = "mixed" if len(modes) > 1 else "uniform"
+    if as_json:
+        print(json.dumps({"current": current, "skill_count": len(sources),
+                          "clients": clients, "hook_parity": parity}, indent=2))
+    else:
+        for name, client in clients.items():
+            hooks = client["hooks"]
+            print(f"{name}  {client['matched']}/{len(sources)} current  {client['root']}")
+            for state in sorted(set(client["skills"].values())):
+                names = [key for key, value in client["skills"].items() if state == value]
+                details = str(len(names)) if state in {"linked", "copied"} else ", ".join(names)
+                print(f"  {state}  {details}")
+            if client["retired"]:
+                print(f"  retired  {', '.join(client['retired'])}")
+            print("  hooks  " + " ".join(filter(None, (hooks["status"], hooks["mode"], hooks["detail"]))))
+            for profile in client.get("t3_profiles", []):
+                hooks = profile["hooks"]
+                detail = " ".join(filter(None, (hooks["status"], hooks["mode"], hooks["detail"])))
+                print(f"  T3 hooks  {detail}  {profile['home']}")
+        print(f"Hook parity  {parity}")
+    return 0 if current else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install", "uninstall"))
+    parser.add_argument("action", choices=("install", "uninstall", "status"))
+    parser.add_argument("--json", action="store_true", help="machine-readable status")
     parser.add_argument("--copy", action="store_true", help="copy instead of linking")
     parser.add_argument(
         "--user-home", type=Path, help="user root; default is the current user's home"
@@ -944,6 +1105,13 @@ def main(argv: list[str] | None = None) -> int:
         help="configure polite-pool scholarly API contact email in ~/.config/lit/contact-email",
     )
     args = parser.parse_args(argv)
+    if args.json and args.action != "status":
+        parser.error("--json is only available with status")
+    if args.action == "status" and (
+        args.copy or args.lit_email is not None or args.hooks or args.codex_hooks
+        or args.claude_hooks or args.antigravity_hooks
+    ):
+        parser.error("status accepts only discovery options and --json")
     repo = Path(__file__).resolve().parents[1]
     user_home = (args.user_home or Path.home()).expanduser().resolve()
     # --user-home provides complete test/user isolation without changing HOME.
@@ -968,7 +1136,12 @@ def main(argv: list[str] | None = None) -> int:
         source_roots.append(repo / "skills-local")
     sources = [s for root in source_roots for s in skills(root)]
     try:
-        if args.action == "install":
+        antigravity_skills = antigravity_home / "skills" if include_antigravity else None
+        t3_profiles = (
+            t3_antigravity_profiles(user_home, antigravity_skills)
+            if antigravity_skills is not None else []
+        )
+        if args.action in {"install", "status"}:
             if args.lit_email is not None:
                 validate_lit_email(args.lit_email)
             selected, _ = codex_root(
@@ -979,12 +1152,25 @@ def main(argv: list[str] | None = None) -> int:
                 explicit=args.codex_skills_dir,
                 custom_home=custom_home,
             )
-            targets = unique_roots([selected, claude_home / "skills"])
-            antigravity_skills = None
-            if include_antigravity:
-                antigravity_skills = antigravity_home / "skills"
-                targets = unique_roots(targets + [antigravity_skills])
-            install(repo, sources, targets, args.copy, source_roots=source_roots)
+            roots = {"Codex": selected, "Claude": claude_home / "skills"}
+            if antigravity_skills is not None:
+                roots["Antigravity"] = antigravity_skills
+            if args.action == "status":
+                return installation_status(
+                    repo, sources, source_roots, roots, codex_home, claude_home,
+                    antigravity_home if include_antigravity else None, as_json=args.json,
+                    t3_profiles=t3_profiles,
+                )
+            targets = unique_roots(list(roots.values()))
+            copy_roots = set(targets) if args.copy else set()
+            if t3_profiles and antigravity_skills is not None:
+                # Antigravity can list linked skills but deny native reads of
+                # their out-of-tree targets. Keep T3's own directory link intact.
+                root = antigravity_skills.resolve()
+                if not args.copy and root in unique_roots([selected, claude_home / "skills"]):
+                    raise ValueError("T3 and another client share a skill root. Use --copy or separate the roots.")
+                copy_roots.add(root)
+            install(repo, sources, targets, copy_roots, source_roots=source_roots)
             if args.lit_email is not None:
                 email_path = configure_lit_email(user_home, args.lit_email)
                 print(f"Configured literature API contact email in {email_path}.")
@@ -1014,6 +1200,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     "In Codex, open /hooks to review and trust the installed hook definition."
                 )
+            if t3_profiles:
+                print("T3 shares the Antigravity skill copies. Refresh them with ./install.sh after changes.")
+                for profile in t3_profiles:
+                    if profile != antigravity_home:
+                        hooks = inspect_hook_config(
+                            profile / "hooks.json", antigravity=True,
+                            allowed_scripts=owned_hook_scripts(repo, [profile / "skills"]),
+                        )
+                        print(f"T3 hooks  {hooks.status} {hooks.mode or ''}  {profile}")
             source_script = repo / "skills/apply-conversation-lessons/scripts/encounter_ledger.py"
             allowed_scripts_by_client: dict[str, set[Path] | None] | None = None
             if source_script.is_file():
@@ -1039,11 +1234,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             selected = args.codex_skills_dir or user_home / ".agents" / "skills"
-            antigravity_skills = (
-                antigravity_home / "skills"
-                if include_antigravity or (antigravity_home / "skills").exists()
-                else None
-            )
+            global_home = user_home / ".gemini/config"
+            if (t3_profiles and antigravity_home in t3_profiles
+                    and (global_home / "skills").resolve() == (antigravity_home / "skills").resolve()):
+                t3_profiles.append(global_home)
             targets = unique_roots(
                 [
                     selected,
@@ -1057,6 +1251,7 @@ def main(argv: list[str] | None = None) -> int:
                 repo, args.action, codex_home, claude_home, selected, args,
                 antigravity_home=antigravity_home if include_antigravity or (antigravity_home / "hooks.json").exists() else None,
                 antigravity_skills=antigravity_skills,
+                shared_profiles=t3_profiles,
             )
             uninstall_source_roots = [repo / "skills"]
             if (repo / "skills-local").is_dir():
@@ -1065,6 +1260,12 @@ def main(argv: list[str] | None = None) -> int:
             uninstall(uninstall_source_roots, uninstall_sources, targets)
             print("Done. Unowned entries and changed copies were preserved.")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        if args.action == "status":
+            if args.json:
+                print(json.dumps({"current": False, "error": str(error)}))
+            else:
+                print(f"Inspection error: {error}", file=sys.stderr)
+            return 2
         print(f"Installation error: {error}", file=sys.stderr)
         return 1
     return 0

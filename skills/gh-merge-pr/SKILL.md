@@ -8,7 +8,7 @@ metadata:
 
 # GitHub Merge PR
 
-Land the requested PR only after verifying its live gates. Read [shared conventions](../gh-workflow-conventions/SKILL.md); use `gh` for GitHub interactions. A direct merge request or `$gh-merge-pr` invocation authorizes the merge and safe procedural closeout below. It does not authorize rewriting history, changing repository settings, overriding unfixed feedback, or clearing another reviewer's decision.
+Land the requested PR only after verifying its live gates. Read [shared conventions](../gh-workflow-conventions/SKILL.md) for GitHub access. A direct merge request or `$gh-merge-pr` invocation authorizes the merge and safe procedural closeout below. It does not authorize rewriting history, changing repository settings, overriding unfixed feedback, or clearing another reviewer's decision.
 
 ## Establish readiness
 
@@ -30,7 +30,9 @@ Validate key changed artifacts according to risk. When committed outputs could b
 
 ## Merge the verified head
 
-Use the requested strategy if repository policy permits it. Otherwise inspect allowed methods and prefer merge, then squash, then rebase. Check `rebaseable` before a rebase merge; CLEAN merge state alone does not prove rebaseability. Do not request branch deletion unless authorized or required by repository policy. When any branch must be retained or other PR states must remain unchanged, read [retention checks](references/batch-and-strategy.md#branch-retention) before selecting the strategy or merging; CLI cleanup flags are not a retention guarantee.
+Use the requested strategy if repository policy permits it. Otherwise inspect allowed methods and prefer merge, then squash, then rebase. Before merging to the default branch, run the [closing check](../gh-workflow-conventions/references/github-operations.md#pr-evidence) against the intended issues. Investigate unexpected links and keywords, including migrated commit messages. If a pushed commit could close the wrong issue, use an allowed squash with a clean explicit `--subject` and `--body` when retention and ancestry permit. Otherwise stop and clarify. Never rewrite pushed history to remove a keyword.
+
+Check `rebaseable` before a rebase merge; CLEAN merge state alone does not prove rebaseability. Do not request branch deletion unless authorized or required by repository policy. When any branch must be retained or other PR states must remain unchanged, read [retention checks](references/batch-and-strategy.md#branch-retention) before selecting the strategy or merging; CLI cleanup flags are not a retention guarantee.
 
 Immediately before merging re-read state/head/gates, then run `gh pr merge <pr> --repo OWNER/REPO <strategy> --match-head-commit <verified-head>`. If the head changed, re-assess it; never retry without the head guard. Re-read the PR to verify MERGED state, merge time/commit, base, and URL. Ambiguous write outcomes require readback before any retry.
 
@@ -40,4 +42,4 @@ Read [post-merge follow-through](references/post-merge.md) when there are base w
 
 Verify closure of original trackers and follow-up issues under [post-merge follow-through](references/post-merge.md). Manual closure needs merge-as-completion authorization or established issue-series policy, and fulfilled criteria or an explicit maintainer-approved deferral. Report incomplete work and its closure path; do not claim live validation that has not occurred.
 
-Return PR link, merge commit, the head and gates verified before merge, post-merge check state, issue actions, and remaining obligations. Include next issue only when requested, and artifact/local-checkout provenance when material. Never equate a successful merge with completed deployment or cleared security alerts without checking those outcomes.
+Return PR link, merge commit, the head and gates verified before merge, post-merge check state, issue actions, and remaining obligations. Include next issue only when requested, and artifact/local-checkout provenance when material. Verify deployment and security alert outcomes independently before reporting either as complete.

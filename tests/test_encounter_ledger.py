@@ -56,6 +56,7 @@ def hook_payload(event: str, command: str = "", response=None, **extra):
 class EncounterLedgerTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
         self.state_dir = self.temporary.name
 
     def tearDown(self):
@@ -1411,10 +1412,11 @@ class EncounterLedgerTests(unittest.TestCase):
         self.assertNotEqual(other_job.workflow_key, job_rerun.workflow_key)
         self.assertEqual(run_jobs_query.workflow_key, run_view.workflow_key)
 
-        # Other job or run list must not preflight a targeted job rerun.
+        # Neither another job nor an arbitrary run identifies the targeted job.
         reject_state = str(Path(self.state_dir) / "job-rerun-reject")
         for non_matching_read in (
             "gh run list --repo owner/repo",
+            "gh run view 100 --repo owner/repo",
             "gh run view --repo owner/repo --job 201",
         ):
             ledger.run_hook(
@@ -1433,8 +1435,7 @@ class EncounterLedgerTests(unittest.TestCase):
             denied["hookSpecificOutput"]["permissionDecision"], "deny"
         )
 
-        # Prescribed workflow: inspect run or job logs, rerun --job <id>, then
-        # read back latest jobs on the run (`jobs?filter=latest`) or the job.
+        # Inspect and read back the exact job. A run-level refresh alone is insufficient.
         pass_state = str(Path(self.state_dir) / "job-rerun-pass")
         for command in (
             "gh api repos/owner/repo/actions/jobs/200/logs",
@@ -1456,6 +1457,14 @@ class EncounterLedgerTests(unittest.TestCase):
                 mode="enforce",
                 explicit_state_dir=pass_state,
             )
+        with ledger.connect_database(pass_state) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT count(*) FROM hook_activity WHERE pending_write = 1"
+            ).fetchone()[0], 1)
+        ledger.run_hook(
+            hook_payload("PostToolUse", "gh api repos/owner/repo/actions/jobs/200", {"exit_code": 0}),
+            agent="codex", mode="enforce", explicit_state_dir=pass_state,
+        )
         self.assertEqual(
             ledger.run_hook(
                 hook_payload("Stop"),
@@ -2145,6 +2154,63 @@ class EncounterLedgerTests(unittest.TestCase):
             connection.close()
         return row["outcome"] if row else None
 
+    def test_only_completed_reads_with_actual_output_can_supply_evidence(self):
+        read = "gh pr view 11 --repo owner/repo --json state"
+        write = "gh pr comment 11 --repo owner/repo --body ok"
+        endpoint = "repos/owner/repo/pulls/11"
+        for index, (client, command, result) in enumerate([
+            ("codex", f"gh api -X HEAD {endpoint}", {"exit_code": 0}),
+            ("codex", f"gh api {endpoint} --method=head", {"exit_code": 0}),
+            ("codex", f"gh api {endpoint} --silent", {"exit_code": 0}),
+            ("codex", read, {"session_id": 1234, "exit_code": None}),
+            ("codex", read, {"session_id": 1234, "output": ""}),
+            ("codex", read, "Process running with session ID 1234\nOutput:\n"),
+            ("claude", read, {"exitCode": 1, "interrupted": False}),
+        ]):
+            with self.subTest(client=client, command=command, result=result):
+                state = str(Path(self.state_dir) / str(index))
+                ledger.run_hook(hook_payload("PostToolUse", command, result), agent=client,
+                                mode="enforce", explicit_state_dir=state)
+                decision = ledger.run_hook(hook_payload("PreToolUse", write), agent=client,
+                                           mode="enforce", explicit_state_dir=state)
+                self.assertEqual(decision["hookSpecificOutput"]["permissionDecision"], "deny")
+        self._run_codex("PostToolUse", read, {"exit_code": 0})
+        self.assertIsNone(self._run_codex("PreToolUse", write))
+        self._run_codex("PostToolUse", write, {"exit_code": 0})
+        self._run_codex("PostToolUse", f"gh api -XHEAD {endpoint}", {"exit_code": 0})
+        self.assertIn("systemMessage", self._run_codex("Stop"))
+
+    def test_explicit_incomplete_or_failed_outcomes_override_provider_success_events(self):
+        for agent in ("codex", "claude", "antigravity"):
+            base = {"hook_event_name": "PostToolUse"}
+            if agent != "antigravity":
+                base["tool_response"] = {"stdout": "ok"}
+            self.assertTrue(ledger._successful_response(base, agent))
+            self.assertTrue(ledger._successful_response(dict(base, exitCode="0"), agent))
+            for meta in ({"status": "pending"}, {"exitCode": None}, {"exit_code": 1},
+                         {"success": False}, {"tool_response": {"status": "running"}}):
+                with self.subTest(agent=agent, meta=meta):
+                    self.assertFalse(ledger._successful_response({**base, **meta}, agent))
+
+    def test_compound_and_replayed_alias_writes_and_inexact_readback(self):
+        def hook(event, command="", result=None):
+            return ledger.run_hook(hook_payload(event, command, result), agent="codex",
+                                   mode="enforce", explicit_state_dir=self.state_dir)
+        ok = {"exit_code": 0}
+        read = "gh pr view 11 --repo owner/repo --json state"
+        write = "gh api repos/owner/repo/issues/11/comments -f body=ok"
+        hook("PostToolUse", read, ok)
+        denied = hook("PreToolUse", f"{write} && {write}")
+        self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIsNone(hook("PreToolUse", write))
+        hook("PostToolUse", write, {"exit_code": 0, "stdout": '{"id":812}'})
+        self.assertIsNotNone(hook("PreToolUse", write))
+        hook("PostToolUse", read.replace("state", "number"), ok)
+        self.assertIsNotNone(hook("PreToolUse", write))
+        self.assertEqual(hook("Stop")["decision"], "block")
+        hook("PostToolUse", "gh api repos/owner/repo/issues/comments/812", ok)
+        self.assertEqual(hook("Stop"), {})
+
     def test_created_comment_id_credits_its_prescribed_readback(self):
         # The conventions prescribe re-reading a new discussion comment through
         # issues/comments/{id} and a new review reply through pulls/comments/{id};
@@ -2163,6 +2229,11 @@ class EncounterLedgerTests(unittest.TestCase):
                 '{"id":888,"node_id":"PRRC_x","html_url":"https://github.com/owner/'
                 'repo/pull/11#discussion_r888","user":{"login":"me","id":1}}\n',
                 "gh api repos/owner/repo/pulls/comments/888 --jq .body",
+            ),
+            (
+                "gh api repos/owner/repo/issues/11/comments --method POST -F body=@summary.md",
+                '{"user":{"id":1},"body":"See #issuecomment-777","id":558}',
+                "gh api repos/owner/repo/issues/comments/558",
             ),
             (
                 "gh pr comment 11 --repo owner/repo --body done",
@@ -4480,18 +4551,18 @@ class EncounterLedgerTests(unittest.TestCase):
 
         # One concrete run readback clears at most one pending workflow dispatch.
         two_state = str(Path(self.state_dir) / "wf-dispatch-two-pending")
-        ledger.run_hook(
-            hook_payload(
-                "PostToolUse",
-                "gh workflow list --repo owner/repo",
-                {"exit_code": 0},
-            ),
-            agent="codex",
-            mode="enforce",
-            explicit_state_dir=two_state,
-        )
         for wf in ("tests.yml", "docs.yml"):
             cmd = f"gh workflow run {wf} --repo owner/repo --ref main"
+            if wf == "docs.yml":
+                stale = ledger.run_hook(
+                    hook_payload("PreToolUse", cmd), agent="codex", mode="enforce",
+                    explicit_state_dir=two_state,
+                )
+                self.assertEqual(stale["hookSpecificOutput"]["permissionDecision"], "deny")
+            ledger.run_hook(
+                hook_payload("PostToolUse", "gh workflow list --repo owner/repo", {"exit_code": 0}),
+                agent="codex", mode="enforce", explicit_state_dir=two_state,
+            )
             self.assertIsNone(
                 ledger.run_hook(
                     hook_payload("PreToolUse", cmd),
@@ -5154,6 +5225,368 @@ class EncounterLedgerTests(unittest.TestCase):
                 reason = denied["hookSpecificOutput"]["permissionDecisionReason"]
                 self.assertIn("SECQUOIA/new-repo:repo:create", reason)
                 self.assertNotIn("owner/repo", reason)
+
+    def test_collaborator_and_invitation_endpoints_preflight_and_readback_across_clients(
+        self,
+    ):
+        sequences = (
+            (
+                "list-to-invite-readback",
+                "gh api repos/owner/repo/collaborators?affiliation=direct --jq '.[].login'",
+                "gh api -X PUT repos/owner/repo/collaborators/test-user42 -f permission=push",
+                "gh api repos/owner/repo/invitations",
+            ),
+            (
+                "permission-case-insensitive-to-permission-readback",
+                "gh api repos/owner/repo/collaborators/Test-User42/permission",
+                "gh api -X PUT repos/owner/repo/collaborators/test-user42 -f permission=push",
+                "gh api repos/owner/repo/collaborators/test-user42/permission",
+            ),
+            (
+                "delete-collaborator-list-readback",
+                "gh api repos/owner/repo/collaborators/test-user42/permission",
+                "gh api -X DELETE repos/owner/repo/collaborators/test-user42",
+                "gh api repos/owner/repo/collaborators",
+            ),
+            (
+                "invitation-patch-list-readback",
+                "gh api repos/owner/repo/invitations",
+                "gh api -X PATCH repos/owner/repo/invitations/123456789 -f permissions=write",
+                "gh api repos/owner/repo/invitations",
+            ),
+            (
+                "invitation-delete-list-readback",
+                "gh api repos/owner/repo/invitations",
+                "gh api -X DELETE repos/owner/repo/invitations/123456789",
+                "gh api repos/owner/repo/invitations",
+            ),
+        )
+        for agent in ("codex", "claude", "antigravity"):
+            for name, preflight_cmd, write_cmd, readback_cmd in sequences:
+                with self.subTest(agent=agent, sequence=name):
+                    state = str(Path(self.state_dir) / f"collab-{agent}-{name}")
+                    if agent == "antigravity":
+                        conv_id = f"conv-{name}"
+                        stop_payload = {
+                            "conversationId": conv_id,
+                            "workspacePaths": ["/tmp/test-repo"],
+                            "hook_event_name": "Stop",
+                            "executionNum": 1,
+                            "terminationReason": "NO_TOOL_CALL",
+                        }
+                        self._antigravity_tool(
+                            Path(state), conv_id, "PostToolUse", preflight_cmd, 1
+                        )
+                        self.assertEqual(
+                            self._antigravity_tool(
+                                Path(state), conv_id, "PreToolUse", write_cmd, 2
+                            ),
+                            {"decision": "allow"},
+                        )
+                        self._antigravity_tool(
+                            Path(state), conv_id, "PostToolUse", write_cmd, 2
+                        )
+                        self._antigravity_tool(
+                            Path(state), conv_id, "PostToolUse", readback_cmd, 3
+                        )
+                        self.assertEqual(
+                            ledger.run_hook(
+                                stop_payload,
+                                agent="antigravity",
+                                mode="enforce",
+                                explicit_state_dir=state,
+                            ),
+                            {},
+                        )
+                        continue
+                    elif agent == "claude":
+                        preflight_pre = claude_payload(
+                            "PreToolUse", preflight_cmd, tool_use_id="toolu_1"
+                        )
+                        preflight_post = claude_payload(
+                            "PostToolUse",
+                            preflight_cmd,
+                            CLAUDE_BASH_OK,
+                            tool_use_id="toolu_1",
+                        )
+                        write_pre = claude_payload(
+                            "PreToolUse", write_cmd, tool_use_id="toolu_2"
+                        )
+                        write_post = claude_payload(
+                            "PostToolUse",
+                            write_cmd,
+                            CLAUDE_BASH_OK,
+                            tool_use_id="toolu_2",
+                        )
+                        readback_pre = claude_payload(
+                            "PreToolUse", readback_cmd, tool_use_id="toolu_3"
+                        )
+                        readback_post = claude_payload(
+                            "PostToolUse",
+                            readback_cmd,
+                            CLAUDE_BASH_OK,
+                            tool_use_id="toolu_3",
+                        )
+                        stop_payload = claude_payload("Stop")
+                        ledger.run_hook(
+                            preflight_pre,
+                            agent=agent,
+                            mode="enforce",
+                            explicit_state_dir=state,
+                        )
+                    else:
+                        preflight_post = hook_payload(
+                            "PostToolUse", preflight_cmd, {"exit_code": 0}
+                        )
+                        write_pre = hook_payload("PreToolUse", write_cmd)
+                        write_post = hook_payload(
+                            "PostToolUse", write_cmd, {"exit_code": 0}
+                        )
+                        readback_post = hook_payload(
+                            "PostToolUse", readback_cmd, {"exit_code": 0}
+                        )
+                        stop_payload = hook_payload("Stop")
+
+                    ledger.run_hook(
+                        preflight_post,
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state,
+                    )
+                    pre_result = ledger.run_hook(
+                        write_pre,
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state,
+                    )
+                    if agent == "antigravity":
+                        self.assertEqual(pre_result, {"decision": "allow"})
+                    else:
+                        self.assertIsNone(pre_result)
+                    ledger.run_hook(
+                        write_post,
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state,
+                    )
+                    if agent == "claude":
+                        ledger.run_hook(
+                            readback_pre,
+                            agent=agent,
+                            mode="enforce",
+                            explicit_state_dir=state,
+                        )
+                    ledger.run_hook(
+                        readback_post,
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state,
+                    )
+                    stop_result = ledger.run_hook(
+                        stop_payload,
+                        agent=agent,
+                        mode="enforce",
+                        explicit_state_dir=state,
+                    )
+                    self.assertEqual(stop_result, {})
+
+    def test_collaborator_and_invitation_guards_reject_wrong_scope_and_invalidate_list_preflight(
+        self,
+    ):
+        # 1. Wrong preflight reads must not authorize collaborator or invitation writes.
+        bad_preflights = (
+            (
+                "invitations-only-before-collaborator-put",
+                "gh api repos/owner/repo/invitations",
+                "gh api -X PUT repos/owner/repo/collaborators/alice -f permission=push",
+            ),
+            (
+                "other-user-before-collaborator-put",
+                "gh api repos/owner/repo/collaborators/bob/permission",
+                "gh api -X PUT repos/owner/repo/collaborators/alice -f permission=push",
+            ),
+            (
+                "other-repo-before-collaborator-put",
+                "gh api repos/owner/other-repo/collaborators",
+                "gh api -X PUT repos/owner/repo/collaborators/alice -f permission=push",
+            ),
+            (
+                "repo-view-before-collaborator-put",
+                "gh repo view owner/repo --json name",
+                "gh api -X PUT repos/owner/repo/collaborators/alice -f permission=push",
+            ),
+            (
+                "collaborators-list-before-invitation-delete",
+                "gh api repos/owner/repo/collaborators",
+                "gh api -X DELETE repos/owner/repo/invitations/123456789",
+            ),
+        )
+        for name, preflight_cmd, write_cmd in bad_preflights:
+            with self.subTest(case=name):
+                state = str(Path(self.state_dir) / f"collab-deny-{name}")
+                ledger.run_hook(
+                    hook_payload("PostToolUse", preflight_cmd, {"exit_code": 0}),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=state,
+                )
+                denied = ledger.run_hook(
+                    hook_payload("PreToolUse", write_cmd),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=state,
+                )
+                self.assertEqual(
+                    denied["hookSpecificOutput"]["permissionDecision"], "deny"
+                )
+
+        # 2. One collaborators list read must not unlock two consecutive collaborator writes,
+        #    and unrelated/wrong-user reads must not clear readback.
+        seq_state = str(Path(self.state_dir) / "collab-seq-invalidate")
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh api repos/owner/repo/collaborators",
+                {"exit_code": 0},
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=seq_state,
+        )
+        self.assertIsNone(
+            ledger.run_hook(
+                hook_payload(
+                    "PreToolUse",
+                    "gh api -X PUT repos/owner/repo/collaborators/alice -f permission=push",
+                ),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=seq_state,
+            )
+        )
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh api -X PUT repos/owner/repo/collaborators/alice -f permission=push",
+                {"exit_code": 0},
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=seq_state,
+        )
+        # Second collaborator write without a fresh read must be denied.
+        denied_second = ledger.run_hook(
+            hook_payload(
+                "PreToolUse",
+                "gh api -X PUT repos/owner/repo/collaborators/bob -f permission=push",
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=seq_state,
+        )
+        self.assertEqual(
+            denied_second["hookSpecificOutput"]["permissionDecision"], "deny"
+        )
+        # Wrong-user, wrong-repo, and generic repo reads must not clear alice's readback.
+        for bad_rb in (
+            "gh api repos/owner/repo/collaborators/bob/permission",
+            "gh api repos/owner/other-repo/invitations",
+            "gh repo view owner/repo --json name",
+        ):
+            ledger.run_hook(
+                hook_payload("PostToolUse", bad_rb, {"exit_code": 0}),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=seq_state,
+            )
+        self.assertEqual(
+            ledger.run_hook(
+                hook_payload("Stop"),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=seq_state,
+            ).get("decision"),
+            "block",
+        )
+        # Invitations read on the same repo clears alice's readback,
+        # without re-arming collaborator preflight for bob.
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                "gh api repos/owner/repo/invitations",
+                {"exit_code": 0},
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=seq_state,
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                hook_payload("Stop"),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=seq_state,
+            ),
+            {},
+        )
+        still_denied_bob = ledger.run_hook(
+            hook_payload(
+                "PreToolUse",
+                "gh api -X PUT repos/owner/repo/collaborators/bob -f permission=push",
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=seq_state,
+        )
+        self.assertEqual(
+            still_denied_bob["hookSpecificOutput"]["permissionDecision"], "deny"
+        )
+
+        # 3. Antigravity backgrounded write (no PostToolUse) still clears on invitations readback.
+        ag_state = Path(self.state_dir) / "collab-ag-bg"
+        conv_id = "conv-bg-collab"
+        ag_stop = {
+            "conversationId": conv_id,
+            "workspacePaths": ["/tmp/test-repo"],
+            "hook_event_name": "Stop",
+            "executionNum": 1,
+            "terminationReason": "NO_TOOL_CALL",
+        }
+        self._antigravity_tool(
+            ag_state, conv_id, "PostToolUse", "gh api repos/owner/repo/collaborators", 1
+        )
+        self.assertEqual(
+            self._antigravity_tool(
+                ag_state,
+                conv_id,
+                "PreToolUse",
+                "gh api -X PUT repos/owner/repo/collaborators/alice -f permission=push",
+                2,
+            ),
+            {"decision": "allow"},
+        )
+        # Skip PostToolUse (backgrounded) -> Stop must still block until readback.
+        self.assertEqual(
+            ledger.run_hook(
+                ag_stop,
+                agent="antigravity",
+                mode="enforce",
+                explicit_state_dir=str(ag_state),
+            ).get("decision"),
+            "continue",
+        )
+        self._antigravity_tool(
+            ag_state, conv_id, "PostToolUse", "gh api repos/owner/repo/invitations", 3
+        )
+        self.assertEqual(
+            ledger.run_hook(
+                ag_stop,
+                agent="antigravity",
+                mode="enforce",
+                explicit_state_dir=str(ag_state),
+            ),
+            {},
+        )
 
 
 def claude_payload(event: str, command: str = "", response=None, **extra):
@@ -6192,6 +6625,90 @@ class HeredocAndQuoteFallbackTests(unittest.TestCase):
                 self.assertEqual(
                     [(op.kind, op.workflow_label) for op in ops], expected
                 )
+
+    def test_enforce_readiness_head_method_zero_exit_stdout_and_pr_create_json(self):
+        # 1. Explicit HTTP HEAD is a read, not a write.
+        ops = ledger.classify_gh_operations(
+            "gh api -X HEAD repos/owner/repo/pulls/12", "/tmp"
+        )
+        self.assertEqual([(op.kind, op.workflow_label) for op in ops], [("read", "owner/repo#12")])
+
+        # 2. Zero-exit Codex response with "Exit code: 1" in stdout still satisfies preflight.
+        read = "gh pr view 12 --repo owner/repo --json state,body"
+        write = "gh pr comment 12 --repo owner/repo --body done"
+        for idx, response in enumerate((
+            {"exit_code": 0, "stdout": "Issue body snippet:\nExit code: 1\n"},
+            {"exitCode": 0, "output": "Process exited with code 2\n"},
+            "Chunk ID: abc\nProcess exited with code 0\nOutput:\nExit code: 1\n",
+        )):
+            with self.subTest(response=response):
+                state_dir = str(Path(self.state_dir) / f"zero-exit-stdout-{idx}")
+                ledger.run_hook(
+                    hook_payload("PostToolUse", read, response),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=state_dir,
+                )
+                decision = ledger.run_hook(
+                    hook_payload("PreToolUse", write),
+                    agent="codex",
+                    mode="enforce",
+                    explicit_state_dir=state_dir,
+                )
+                self.assertIsNone(decision)
+
+        # 3. POST /pulls JSON containing both /pull/42 and /issues/42 resolves to pull #42.
+        state_dir = str(Path(self.state_dir) / "pr-create-dual-url")
+        listing = "gh pr list --repo owner/repo --json number"
+        create = (
+            "gh api repos/owner/repo/pulls -X POST -f title=Fix "
+            "-f head=feat -f base=main"
+        )
+        readback = "gh pr view 42 --repo owner/repo --json number,state"
+        pr_json = json.dumps({
+            "html_url": "https://github.com/owner/repo/pull/42",
+            "issue_url": "https://api.github.com/repos/owner/repo/issues/42",
+            "body": "Fixes https://github.com/owner/repo/issues/19",
+            "number": 42,
+        })
+        ledger.run_hook(
+            hook_payload("PostToolUse", listing, {"exit_code": 0}),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=state_dir,
+        )
+        self.assertIsNone(
+            ledger.run_hook(
+                hook_payload("PreToolUse", create, tool_use_id="call-create-1"),
+                agent="codex",
+                mode="enforce",
+                explicit_state_dir=state_dir,
+            )
+        )
+        ledger.run_hook(
+            hook_payload(
+                "PostToolUse",
+                create,
+                {"exit_code": 0, "stdout": pr_json},
+                tool_use_id="call-create-1",
+            ),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=state_dir,
+        )
+        ledger.run_hook(
+            hook_payload("PostToolUse", readback, {"exit_code": 0}),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=state_dir,
+        )
+        stop_result = ledger.run_hook(
+            hook_payload("Stop"),
+            agent="codex",
+            mode="enforce",
+            explicit_state_dir=state_dir,
+        )
+        self.assertEqual(stop_result, {})
 
 
 if __name__ == "__main__":

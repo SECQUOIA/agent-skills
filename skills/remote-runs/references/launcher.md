@@ -108,13 +108,24 @@ excess utilization or excess allocated device memory blocks dispatch. The idle
 device-memory allowance defaults to zero; a nonzero
 `--max-gpu-memory-mib` needs a verified idle baseline for that host. Device roles,
 thermal defects and scratch exceptions come from its profile; none are built in.
-CPU-only work never requires `nvidia-smi`.
+CPU-only work does not require `nvidia-smi`. The launcher sets
+`CUDA_VISIBLE_DEVICES` to the reserved UUIDs or an empty string for CPU-only
+workers. This controls CUDA discovery. Use the host scheduler for device isolation.
 
-`--wait` is one overall admission deadline, not a fresh timeout per resource.
-Without it the runner fails promptly when resources are unavailable. Runtime
-`--time-limit` and cancellation `--kill-grace` are separate bounds. Admission also
-applies to resource-consuming pilots/preflights; the launcher performs its own
-lightweight probes before project work starts.
+`--sample-seconds` sets the CPU sampling interval (default 0.25 seconds).
+Each selected core and its SMT siblings must stay at or below
+`--max-cpu-busy` (default 5 percent busy per logical CPU over the sample).
+
+`--wait` sets one admission budget in seconds for both occupancy checks. If
+a CPU or GPU becomes busy after reservation, the launcher reaps the parked
+worker, releases the resources and retries while time remains. The run ID
+stays reserved for `status` and `stop`. The default `--wait 0` allows one
+attempt. Busy admission before a claim exits 3. A final `preflight_failed`
+receipt (exit 125) means the command never started. Check its `reason` before
+retrying. Unknown probes and failed controls block startup.
+
+Runtime `--time-limit` and cancellation `--kill-grace` are separate bounds.
+Admission also applies to resource-consuming pilots and preflights.
 
 The private run directory contains the run identity, effective resource evidence,
 logs and terminal/quiescence receipts. Existing evidence directories are not

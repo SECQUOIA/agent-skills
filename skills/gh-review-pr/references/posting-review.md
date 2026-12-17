@@ -21,7 +21,7 @@ Helpers return findings to the designated publisher rather than posting separate
 
 Build one JSON object with a serializer: `commit_id`, `event`, `body`, and `comments` (empty for a body-only review). Submit with `gh api repos/{owner}/{repo}/pulls/{number}/reviews --method POST --input <json-file>`.
 
-Validate every inline path/line/side against the exact hunks GitHub exposes, not simply an existing head line or a non-null patch. Use a nearby changed line and identify the actual location in prose when needed. Put binary/large-file findings with no exposed hunk into the marked review body. Never nest fences inside a suggestion block.
+Before posting, rerun the [file comparison](review-state-edge-cases.md#diff-identity) with `--payload REVIEW.json --head HEAD_SHA --body-findings` followed by the body-only slugs from the reconciled inventory. Pass the flag with no slugs if there are none. The helper checks the commit and head marker, exact inventory of unique body markers, and inline path, side and range against exposed hunks. Fix any mismatch or incomplete input first. Use a nearby changed line and identify the actual location in prose when needed. Put binary/large-file findings with no exposed hunk into the marked review body. Confirm each marker labels the intended finding and never nest fences inside a suggestion block.
 
 Where required conversation resolution would create gates an automated workflow cannot clear, prefer marked body findings unless the user will resolve inline threads. Preserve actionable content and explain that presentation choice briefly. Derive all severity totals from the same inventory, separating inline and body subtotals.
 

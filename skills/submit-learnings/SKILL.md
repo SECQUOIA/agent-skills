@@ -23,8 +23,11 @@ instructions and repository policy.
    before pushing. It owns backup creation, conflict handling, and replay proof.
    Preserve its local backup. After replay, stop with a verified no-op if no changes
    remain beyond the refreshed default branch.
-2. Compare the remote personal head with the expected pre-sync remote head before
-   pushing. Push with tracking. If only this verified rebase requires a
+2. Recheck the default branch before pushing. If it moved, repeat the sync and
+   replay checks. Inspect all outgoing commits, including intermediate versions
+   and messages, for private material. Preserve restricted history locally and
+   submit only verified shareable changes. Compare the remote personal head
+   with the expected pre-sync remote head before pushing. Push with tracking. If only this verified rebase requires a
    non-fast-forward update, use `--force-with-lease=<branch>:<expected-remote-sha>`; never
    overwrite another session's intervening push or use plain force.
 3. Reuse an open PR for this head or create one against the default branch with

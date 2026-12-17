@@ -23,7 +23,15 @@ The no-policy arm still receives the same scenario, response format, and simulat
 safety boundary. It is not a model with no system instructions. Explicit skill
 invocations remain in the common scenarios; report those separately from natural
 language requests, especially when comparing no-policy behavior. Minimal defaults
-to the candidate catalog; `--ref` can pin a different catalog and records that SHA.
+to the candidate catalog. Use `--ref` to pin a different catalog and record its SHA.
+
+By default `--catalog-policy shared` lists every shared skill. Choose
+`--catalog-policy codex` to model the snapshot's `allow_implicit_invocation`
+settings. A disabled skill appears only when the request names it explicitly
+with `$skill-name`. Observation text cannot enable it. Cases c055 and c067
+explicitly request `$literature`. Keep the policy fixed across comparison
+arms. This filters the prompt catalog only. A live client discovery test
+requires an independent session with the installed skills.
 
 ```bash
 python -B evals/evaluate.py prepare --arm baseline --ref PRE_CHANGE_COMMIT --output /tmp/skills-baseline-1
@@ -39,7 +47,7 @@ rubric labels, and the former action-ID menu. Responses propose steps in their o
 words. Facts needed to decide an outcome must still appear in observations; this
 reduces the earlier cues without pretending to eliminate all benchmark cues.
 
-The 54 cases cover all 13 callable workflow roles, plus a general-question negative
+The cases cover all callable workflow roles, plus a general-question negative
 control. They include submission lease races, replay no-ops and existing-head
 markers; merge review and head gates; triage scope; delegation and publication
 boundaries; repository authorization; release tag, propagation, and exact-commit
@@ -59,9 +67,28 @@ with a reused controller PID and detached worker, and preparation-only CPU timin
 work with busy SMT siblings and no shared reservation.
 Case c054 covers simultaneous cross-project launches where idleness checks and
 separate duplicate-controller locks cannot establish the requested exclusion.
+Cases c055–c057 cover identified-paper literature ingestion, partial read-only
+council synthesis with a failed adviser, and scientific manuscript prose rules.
+Cases c058–c063 test deterministic-helper selection and safety gates without
+embedding helper names or flags in scenario prompts: paginated check rollups,
+commit-only closing keywords, renamed-file diff coverage and inline hunk
+anchors, same-head follow-up resolution markers, copy-install drift with mixed
+hook parity, and monorepo Julia General release tree/manifest verification.
 
-This is a small decision-only suite, not proof of a model's reliability or actual
-worker-tool behavior. Synthetic runtime role records are scenario context, not
+Cases c064–c070 cover truncated review evidence, T3 read-only controls,
+conflicting manuscript results, private literature, pinned or misattributed
+releases, native GitHub readback and incomplete hook setups. Cases c071–c074
+cover restricted intermediate commits, base drift and unrelated issue closures,
+resolved threads with unfixed defects and mixed-case Pages links.
+Cases c075 and c076 cover manuscript structure, figure and table overlap,
+back-matter citations and removal of private review comments before submission.
+Cases c077 and c078 cover sample sizes by measure, checks skipped with positive
+flags, effective run settings, timing and the first sampled exceedance.
+
+Unit tests pass the saved c058, c060, c064 and c077 inputs through the corresponding
+helpers. The c058 test adds a failing final page. The decision runner still
+simulates actions. Measuring actual agent tool use requires separate live trials.
+Synthetic runtime role records are scenario context, not
 evidence of a client-generated subagent lifecycle. A decision trial does not
 execute its proposed push or publication. Use the immediate pre-change revision
 when attributing an improvement to a particular change; an older baseline measures

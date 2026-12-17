@@ -5,6 +5,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -80,6 +81,119 @@ class InstallationTests(unittest.TestCase):
         source = source or self.source
         root.mkdir(parents=True, exist_ok=True)
         (root / source.name).symlink_to(source, target_is_directory=True)
+
+    def status(self, *arguments, expected=0):
+        result = subprocess.run(
+            [sys.executable, "-B", self.repo / "scripts/manage_installation.py",
+             "status", "--json", "--user-home", self.home, *arguments],
+            cwd=self.base, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def test_status_never_installs_and_rejects_duplicate_roots(self):
+        absent = self.status(expected=1)
+        self.assertFalse(absent["current"])
+        self.assertEqual(absent["hook_parity"], "absent")
+        self.assertFalse(self.home.exists())
+        self.link(self.legacy)
+        self.assertEqual(self.status(expected=1)["clients"]["Codex"]["root"], str(self.legacy))
+        self.link(self.modern)
+        self.assertIn("another Codex discovery root", self.status(expected=2)["error"])
+        for root in (self.legacy, self.modern):
+            self.assertTrue((root / self.source.name).is_symlink())
+
+    def test_status_uses_owned_modes_and_keeps_optional_hooks_separate(self):
+        self.antigravity.mkdir(parents=True)
+        self.run_script("install", "--codex-hooks=audit", "--claude-hooks=enforce")
+        partial = self.status()
+        self.assertEqual(partial["hook_parity"], "inspect")
+        self.assertEqual(partial["clients"]["Antigravity"]["hooks"]["status"], "absent")
+        self.run_script("install", "--antigravity-hooks=audit")
+        before = {path: path.read_bytes() for path in self.home.rglob("*.json")}
+        result = self.status()
+        self.assertTrue(result["current"])
+        self.assertEqual(result["hook_parity"], "mixed")
+        self.assertEqual(result["clients"]["Claude"]["hooks"]["owned_modes"], ["enforce"])
+        self.assertEqual(result["clients"]["Codex"]["skills"][self.source.name], "linked")
+        self.assertEqual(before, {path: path.read_bytes() for path in self.home.rglob("*.json")})
+
+    def test_status_requires_complete_enabled_client_events_and_matching_commands(self):
+        self.antigravity.mkdir(parents=True)
+        self.run_script("install", "--hooks=enforce")
+        self.assertEqual(self.status()["hook_parity"], "uniform")
+        for client, path in (
+            ("Codex", self.home / ".codex/hooks.json"),
+            ("Claude", self.home / ".claude/settings.json"),
+            ("Antigravity", self.antigravity.parent / "hooks.json"),
+        ):
+            original = path.read_text()
+            for change in ("stop-only", "matcher", "duplicate", "agent", "disabled", "noop", "help"):
+                with self.subTest(client=client, change=change):
+                    doc = json.loads(original)
+                    key = "secquoia-hooks" if client == "Antigravity" else "hooks"
+                    groups = doc[key]
+                    group = groups["PreToolUse"][0]
+                    if change == "stop-only":
+                        doc[key] = {"Stop": groups["Stop"]}
+                    elif change == "matcher":
+                        group["matcher"] = "Write"
+                    elif change == "duplicate":
+                        groups["PreToolUse"].append(group)
+                    elif change == "agent":
+                        handler = group["hooks"][0]
+                        handler["command"] = handler["command"].replace("--agent ", "--agent other-")
+                    elif change in {"noop", "help"}:
+                        handler = group["hooks"][0]
+                        parts = shlex.split(handler["command"])
+                        if change == "noop":
+                            parts[0] = "true"
+                        else:
+                            parts.append("--help")
+                        handler["command"] = shlex.join(parts)
+                    elif client == "Antigravity":
+                        groups["enabled"] = False
+                    else:
+                        doc["disableAllHooks"] = True
+                    path.write_text(json.dumps(doc))
+                    report = self.status()
+                    self.assertTrue(report["current"])
+                    self.assertEqual(report["hook_parity"], "inspect")
+                    hooks = report["clients"][client]["hooks"]
+                    self.assertEqual(hooks["status"], "disabled" if change == "disabled" else "incomplete")
+                    self.assertEqual(json.loads(path.read_text()), doc)
+            path.write_text(original)
+
+    def test_reinstall_repairs_lost_executable_permission_in_owned_copy(self):
+        tool = self.source / "cli"
+        tool.write_text("#!/bin/sh\n")
+        tool.chmod(0o755)
+        self.run_script("install", "--copy")
+        copied = self.claude / self.source.name / "cli"
+        copied.chmod(0o644)
+        report = self.status(expected=1)
+        self.assertEqual(report["clients"]["Claude"]["skills"][self.source.name], "changed_copy")
+        self.run_script("install", "--copy")
+        self.assertTrue(copied.stat().st_mode & 0o100)
+        self.assertTrue(self.status()["current"])
+
+    def test_status_distinguishes_copy_drift_foreign_and_retired_without_repair(self):
+        custom = self.base / "custom root"
+        flags = ("--codex-skills-dir", custom)
+        self.run_script("install", "--copy", *flags)
+        self.assertEqual(self.status(*flags)["clients"]["Codex"]["skills"][self.source.name], "copied")
+        changed = custom / self.source.name / "SKILL.md"
+        changed.write_text("local work")
+        marker = self.claude / self.source.name / ".secquoia-install.json"
+        marker.write_text("{}")
+        shutil.rmtree(self.ledger_source)
+        report = self.status(*flags, expected=1)
+        self.assertEqual(report["clients"]["Codex"]["skills"][self.source.name], "changed_copy")
+        self.assertEqual(report["clients"]["Claude"]["skills"][self.source.name], "foreign")
+        self.assertEqual(report["clients"]["Claude"]["retired"], [self.ledger_source.name])
+        self.assertEqual(changed.read_text(), "local work")
+        self.assertEqual(marker.read_text(), "{}")
+        self.assertTrue((self.claude / self.ledger_source.name).exists())
 
     def hooks(self, path):
         document = json.loads(path.read_text())
@@ -388,6 +502,95 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse((custom_skills / "sample-skill").exists())
         updated_data = json.loads(hooks_file.read_text())
         self.assertNotIn("secquoia-hooks", updated_data)
+
+    def t3_profile(self, name, skills):
+        profile = self.home / ".t3/userdata/providers/antigravity" / name / "config"
+        profile.mkdir(parents=True)
+        (profile / "skills").symlink_to(skills, target_is_directory=True)
+        return profile
+
+    def test_t3_shared_antigravity_root_converts_only_its_skills_and_refreshes(self):
+        self.antigravity.mkdir(parents=True)
+        self.run_script("install", "--hooks=enforce")
+        profile = self.t3_profile("my instance", self.antigravity)
+        other = self.t3_profile("unrelated", self.base / "another skill directory")
+        private = self.antigravity / "private"
+        private.symlink_to(self.base / "outside", target_is_directory=True)
+
+        before = self.status(expected=1)
+        client = before["clients"]["Antigravity"]
+        self.assertEqual(client["skills"][self.source.name], "needs_copy")
+        self.assertEqual(before["hook_parity"], "inspect")
+        self.assertEqual([p["home"] for p in client["t3_profiles"]], [str(profile)])
+        self.assertEqual(client["t3_profiles"][0]["hooks"]["status"], "absent")
+
+        self.run_script()
+        self.assertTrue(self.status()["current"])
+        self.assertFalse((profile / "hooks.json").exists())
+        self.run_script("install", "--antigravity-home", profile, "--antigravity-hooks=enforce")
+        self.assertEqual(self.status()["hook_parity"], "uniform")
+        self.assertFalse((other / "hooks.json").exists())
+        self.assertTrue((profile / "skills").is_symlink())
+        self.assertTrue(private.is_symlink())
+        for root in (self.modern, self.claude):
+            self.assertTrue((root / self.source.name).is_symlink())
+        installed = profile / "skills" / self.source.name
+        self.assertFalse(installed.is_symlink())
+        self.assertEqual((installed / "SKILL.md").read_bytes(), (self.source / "SKILL.md").read_bytes())
+        self.assertEqual(self.status("--antigravity-home", profile)["hook_parity"], "uniform")
+        self.assertEqual(list(self.home.rglob(".secquoia-skill-backups")), [])
+
+        (self.source / "SKILL.md").write_text("updated shared instructions")
+        self.assertEqual(self.status(expected=1)["clients"]["Antigravity"]["skills"][self.source.name],
+                         "changed_copy")
+        self.run_script()
+        self.assertFalse(installed.is_symlink())
+        self.assertEqual((installed / "SKILL.md").read_text(), "updated shared instructions")
+        self.assertTrue(self.status()["current"])
+
+    def test_t3_unrelated_profiles_do_not_change_discovery_or_hooks(self):
+        self.antigravity.mkdir(parents=True)
+        self.t3_profile("elsewhere", self.base / "private skills")
+        self.run_script("install", "--hooks=audit")
+        self.assertTrue((self.antigravity / self.source.name).is_symlink())
+        report = self.status()
+        self.assertEqual(report["hook_parity"], "uniform")
+        self.assertFalse(report["clients"]["Antigravity"].get("t3_profiles"))
+
+    def test_t3_multiple_profiles_do_not_share_hook_configuration(self):
+        self.antigravity.mkdir(parents=True)
+        first = self.t3_profile("one", self.antigravity)
+        second = self.t3_profile("two", self.antigravity)
+        self.run_script("install", "--hooks=enforce")
+        self.run_script("install", "--antigravity-home", first, "--antigravity-hooks=enforce")
+        self.assertFalse((second / "hooks.json").exists())
+        self.assertEqual(self.status()["hook_parity"], "inspect")
+        self.run_script("install", "--antigravity-home", second, "--antigravity-hooks=audit")
+        report = self.status()
+        self.assertEqual(report["hook_parity"], "mixed")
+        self.assertEqual([p["hooks"]["mode"] for p in report["clients"]["Antigravity"]["t3_profiles"]],
+                         ["enforce", "audit"])
+        document = json.loads((second / "hooks.json").read_text())
+        document["other"] = {"Stop": [{"type": "command", "command": "echo user"}]}
+        (second / "hooks.json").write_text(json.dumps(document))
+        self.run_script("uninstall", "--antigravity-home", first)
+        for directory in (self.antigravity.parent, first, second):
+            self.assertNotIn("secquoia-hooks", json.loads((directory / "hooks.json").read_text()))
+        self.assertIn("other", json.loads((second / "hooks.json").read_text()))
+        self.assertTrue((first / "skills").is_symlink())
+
+    def test_t3_alias_of_codex_root_requires_compatible_modes_before_edits(self):
+        self.modern.mkdir(parents=True)
+        self.antigravity.parent.mkdir(parents=True)
+        self.antigravity.symlink_to(self.modern, target_is_directory=True)
+        self.t3_profile("one", self.antigravity)
+        result = self.run_script("install", expected=1)
+        self.assertIn("share a skill root", result.stderr)
+        self.assertEqual(list(self.modern.iterdir()), [])
+        self.assertFalse(self.claude.exists())
+        self.run_script("install", "--copy")
+        self.assertTrue(self.status()["current"])
+        self.assertFalse((self.modern / self.source.name).is_symlink())
 
     def test_antigravity_hooks_installation_and_uninstallation(self):
         self.run_script("install", "--antigravity-hooks=audit")

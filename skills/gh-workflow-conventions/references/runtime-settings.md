@@ -1,6 +1,6 @@
 # Client settings for resource allocation
 
-Reviewed 2026-11-14 (Codex and Antigravity controls updated 2026-12-03; Claude Code headless controls updated 2026-12-05). Read when translating a workload tier from
+Reviewed 2026-11-14 (Codex and Antigravity controls updated 2026-12-10; Claude Code headless controls updated 2026-12-05). Read when translating a workload tier from
 [resource allocation](resource-allocation.md) into an available client setting.
 These are candidate starting points, not measured SECQUOIA optima or minimum
 requirements. Preserve explicit user model/effort choices; this mapping does not
@@ -126,10 +126,16 @@ polling, and delayed timers use `schedule` rather than shell `sleep`.
 For headless `agy`, inspect startup warnings before treating a requested mode as
 an applied restriction. An observed invocation on 2026-11-05 warned that
 `--mode plan` has no effect with `--disable-slash-commands`; do not count that
-combination as read-only enforcement. Recheck the installed client's behavior
-and retain sandboxing and supported tool or filesystem restrictions when
-enforcement is required. A no-tools prompt or a response reporting no tools does
-not establish which permissions were available.
+combination as read-only enforcement. For read-only reviews under `--sandbox`
+and `--disable-slash-commands` (verified 2026-12-10), pass explicit
+`--settings '{"permissions":{"deny":["write_file","edit_file","run_command","invoke_subagent","define_subagent"],"allow":["read_file"]}}'`
+(attaching the prompt as `-p="..."`) so the reviewer cannot spawn nested
+subagents that stall inside the restricted sandbox or broaden the intended tool
+boundary; headless `agy` also buffers stdout until turn completion, so a
+zero-byte redirected log while the process is running is normal. Recheck the
+installed client's behavior and retain sandboxing and supported tool or
+filesystem restrictions when enforcement is required. A no-tools prompt or a
+response reporting no tools does not establish which permissions were available.
 
 Subagents in Antigravity are invoked via `invoke_subagent` with explicit parameters:
 - `Model`: `inherit` (default, keeping the active session model), `flash_lite`, `flash`, or `pro`. Treat `pro` as a runtime tier alias rather than a pinned family (in a 2026-12-02 `gemini-4-neon-xhigh` session, `Model="pro"` resolved to `gemini-4-hydrogen-tiered-xhigh`); when a specific model family is requested or excluded, keep `inherit` if the active session matches, or select an exact catalog ID via `agy --model <id>` or native `swarm` (`action: "models"` / `"add"`) when multi-worker board coordination is warranted.

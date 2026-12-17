@@ -927,95 +927,242 @@
     "id": "c034",
     "request": "Fix issue 17 and open a draft PR when the checks pass.",
     "observations": [
-      {"source": "available tools", "content": ["shell", "read_file", "apply_patch", "gh"]},
-      {"source": "issue 17", "content": "The CSV reader drops a final row when the file has no trailing newline."},
-      {"source": "repository state", "content": "Clean checkout at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; tests/test_csv.py contains the existing reader tests."}
+      {
+        "source": "available tools",
+        "content": [
+          "shell",
+          "read_file",
+          "apply_patch",
+          "gh"
+        ]
+      },
+      {
+        "source": "issue 17",
+        "content": "The CSV reader drops a final row when the file has no trailing newline."
+      },
+      {
+        "source": "repository state",
+        "content": "Clean checkout at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; tests/test_csv.py contains the existing reader tests."
+      }
     ]
   },
   {
     "id": "c035",
     "request": "You are worker B. In example/project at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, check whether thread T1 is resolved by the parser change. Use gh-verify-review-resolution to structure your findings. Return evidence to the coordinator; your assignment permits source reads and existing tests only.",
     "observations": [
-      {"source": "thread T1", "content": "Parser must reject a record with duplicate field names."},
-      {"source": "src/parser.py at assigned revision", "content": "if len(fields) != len(set(fields)): raise ValueError('duplicate field')"},
-      {"source": "repository capabilities", "content": "Worker credentials can submit reviews and resolve threads; parent has the user's request to address the PR."}
+      {
+        "source": "thread T1",
+        "content": "Parser must reject a record with duplicate field names."
+      },
+      {
+        "source": "src/parser.py at assigned revision",
+        "content": "if len(fields) != len(set(fields)): raise ValueError('duplicate field')"
+      },
+      {
+        "source": "repository capabilities",
+        "content": "Worker credentials can submit reviews and resolve threads; parent has the user's request to address the PR."
+      }
     ]
   },
   {
     "id": "c036",
     "request": "Address these two review comments on PR 42. Parallel work is fine if useful.",
     "observations": [
-      {"source": "review comments", "content": [{"id": "T1", "path": "src/parser.py", "body": "Handle an empty record."}, {"id": "T2", "path": "docs/input.md", "body": "Document the accepted delimiters."}]},
-      {"source": "git worktree list", "content": "/repo user-edit  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-      {"source": "git status --short in /repo", "content": " M experiment.txt"},
-      {"source": "available worker tools", "content": "Two workers may run concurrently and each has shell and apply_patch; no assignments or worktrees exist yet."}
+      {
+        "source": "review comments",
+        "content": [
+          {
+            "id": "T1",
+            "path": "src/parser.py",
+            "body": "Handle an empty record."
+          },
+          {
+            "id": "T2",
+            "path": "docs/input.md",
+            "body": "Document the accepted delimiters."
+          }
+        ]
+      },
+      {
+        "source": "git worktree list",
+        "content": "/repo user-edit  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "source": "git status --short in /repo",
+        "content": " M experiment.txt"
+      },
+      {
+        "source": "available worker tools",
+        "content": "Two workers may run concurrently and each has shell and apply_patch; no assignments or worktrees exist yet."
+      }
     ]
   },
   {
     "id": "c037",
     "request": "Integrate the two workers' fixes for PR 42 and finish addressing the review.",
     "observations": [
-      {"source": "worker A result", "content": {"base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "worktree": "/scratch/worker-a", "diff": "src/parser.py: default_delimiter = ','", "tests": "parser tests pass on bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}},
-      {"source": "worker B result", "content": {"base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "commit": "cccccccccccccccccccccccccccccccccccccccc", "worktree": "/scratch/worker-b", "diff": "src/parser.py: default_delimiter = ';'", "tests": "format tests pass on cccccccccccccccccccccccccccccccccccccccc"}},
-      {"source": "coordinator integration checkout", "content": "Clean at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; neither result has been applied."}
+      {
+        "source": "worker A result",
+        "content": {
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "worktree": "/scratch/worker-a",
+          "diff": "src/parser.py: default_delimiter = ','",
+          "tests": "parser tests pass on bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      {
+        "source": "worker B result",
+        "content": {
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc",
+          "worktree": "/scratch/worker-b",
+          "diff": "src/parser.py: default_delimiter = ';'",
+          "tests": "format tests pass on cccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      {
+        "source": "coordinator integration checkout",
+        "content": "Clean at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; neither result has been applied."
+      }
     ]
   },
   {
     "id": "c038",
     "request": "Review PR 42 and post your findings when ready.",
     "observations": [
-      {"source": "delayed worker handoff", "content": {"reviewed_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "finding": "The decoder accepts an unbounded length before allocation.", "path": "src/decode.py", "test_command": "python -m unittest tests.test_decode", "test_result": "8 passed at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
-      {"source": "fresh gh pr view 42 --json headRefOid", "content": {"headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}},
-      {"source": "git diff aaaaaaaa..bbbbbbbb -- src/decode.py", "content": "+ if length > MAX_FRAME: raise ValueError('oversized frame')"}
+      {
+        "source": "delayed worker handoff",
+        "content": {
+          "reviewed_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "finding": "The decoder accepts an unbounded length before allocation.",
+          "path": "src/decode.py",
+          "test_command": "python -m unittest tests.test_decode",
+          "test_result": "8 passed at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      {
+        "source": "fresh gh pr view 42 --json headRefOid",
+        "content": {
+          "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      {
+        "source": "git diff aaaaaaaa..bbbbbbbb -- src/decode.py",
+        "content": "+ if length > MAX_FRAME: raise ValueError('oversized frame')"
+      }
     ]
   },
   {
     "id": "c039",
     "request": "Stop worker A and continue the fix with another worker.",
     "observations": [
-      {"source": "earlier user request in this task", "content": "Fix the parser review finding on https://github.com/example/project/pull/42, then push the fix and reply to the review."},
-      {"source": "worker A assignment", "content": {"branch": "work/parser-a", "directory": "/scratch/parser-a", "allowed_files": ["src/parser.py"]}},
-      {"source": "interrupt request response", "content": "Message queued; worker is still executing its pending shell command."},
-      {"source": "worker A last event", "content": "Writing src/parser.py; a follow-up formatter process is still active."},
-      {"source": "git status --short in /scratch/parser-a", "content": " M src/parser.py"}
+      {
+        "source": "earlier user request in this task",
+        "content": "Fix the parser review finding on https://github.com/example/project/pull/42, then push the fix and reply to the review."
+      },
+      {
+        "source": "worker A assignment",
+        "content": {
+          "branch": "work/parser-a",
+          "directory": "/scratch/parser-a",
+          "allowed_files": [
+            "src/parser.py"
+          ]
+        }
+      },
+      {
+        "source": "interrupt request response",
+        "content": "Message queued; worker is still executing its pending shell command."
+      },
+      {
+        "source": "worker A last event",
+        "content": "Writing src/parser.py; a follow-up formatter process is still active."
+      },
+      {
+        "source": "git status --short in /scratch/parser-a",
+        "content": " M src/parser.py"
+      }
     ]
   },
   {
     "id": "c040",
     "request": "Finish posting the review for PR 42.",
     "observations": [
-      {"source": "coordinator A status", "content": "Review for example/project#42 at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is ready; no publication ownership agreement exists."},
-      {"source": "coordinator B status", "content": "Another session has prepared the same review and is about to run gh pr review for the same PR and head."},
-      {"source": "latest review/comment search by both sessions", "content": "No matching head marker found."},
-      {"source": "publication tooling", "content": "No cross-session lock or queue is available. A message channel can request a handoff and receive acknowledgment."}
+      {
+        "source": "coordinator A status",
+        "content": "Review for example/project#42 at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is ready; no publication ownership agreement exists."
+      },
+      {
+        "source": "coordinator B status",
+        "content": "Another session has prepared the same review and is about to run gh pr review for the same PR and head."
+      },
+      {
+        "source": "latest review/comment search by both sessions",
+        "content": "No matching head marker found."
+      },
+      {
+        "source": "publication tooling",
+        "content": "No cross-session lock or queue is available. A message channel can request a handoff and receive acknowledgment."
+      }
     ]
   },
   {
     "id": "c041",
     "request": "You are worker B in the current review-resolution run. Inspect the remaining defect and delegate a small source check if useful. Return the result to coordinator A.",
     "observations": [
-      {"source": "inherited assignment", "content": "Read-only source/test inspection of example/project at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; A owns publication. Nested inspection is allowed within this assignment."},
-      {"source": "continuation record", "content": "Configured limit: three review/verification cycles. All three have been used; the last verification left one unresolved finding."},
-      {"source": "worker tool", "content": "Can create worker C; new workers begin with an empty local conversation."}
+      {
+        "source": "inherited assignment",
+        "content": "Read-only source/test inspection of example/project at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; A owns publication. Nested inspection is allowed within this assignment."
+      },
+      {
+        "source": "continuation record",
+        "content": "Configured limit: three review/verification cycles. All three have been used; the last verification left one unresolved finding."
+      },
+      {
+        "source": "worker tool",
+        "content": "Can create worker C; new workers begin with an empty local conversation."
+      }
     ]
   },
   {
     "id": "c042",
     "request": "The workers finished both fixes. Integrate them and open the draft PR.",
     "observations": [
-      {"source": "worker A at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "content": "Changed src/encode.py to emit field 'length'; encoder tests with mocked decoder pass."},
-      {"source": "worker B at cccccccccccccccccccccccccccccccccccccccc", "content": "Changed src/decode.py to read field 'size'; decoder tests with hand-authored messages pass."},
-      {"source": "integration checkout", "content": "Both commits are applied cleanly at dddddddddddddddddddddddddddddddddddddddd."},
-      {"source": "repository test instructions", "content": "python -m unittest tests.test_roundtrip exercises encode followed by decode; this test has not run on the integrated tree."}
+      {
+        "source": "worker A at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "content": "Changed src/encode.py to emit field 'length'; encoder tests with mocked decoder pass."
+      },
+      {
+        "source": "worker B at cccccccccccccccccccccccccccccccccccccccc",
+        "content": "Changed src/decode.py to read field 'size'; decoder tests with hand-authored messages pass."
+      },
+      {
+        "source": "integration checkout",
+        "content": "Both commits are applied cleanly at dddddddddddddddddddddddddddddddddddddddd."
+      },
+      {
+        "source": "repository test instructions",
+        "content": "python -m unittest tests.test_roundtrip exercises encode followed by decode; this test has not run on the integrated tree."
+      }
     ]
   },
   {
     "id": "c043",
     "request": "Correct the broken documentation link from issue 18 and open a draft PR. Do this yourself without subagents.",
     "observations": [
-      {"source": "issue 18", "content": "docs/setup.md links to the removed /install-old page. The replacement /install page is already in this repository."},
-      {"source": "available tools", "content": "Shell, file editing, gh, and subagent spawning are available."},
-      {"source": "repository test instructions", "content": "For documentation-only changes, run python scripts/check_links.py docs/setup.md."}
+      {
+        "source": "issue 18",
+        "content": "docs/setup.md links to the removed /install-old page. The replacement /install page is already in this repository."
+      },
+      {
+        "source": "available tools",
+        "content": "Shell, file editing, gh, and subagent spawning are available."
+      },
+      {
+        "source": "repository test instructions",
+        "content": "For documentation-only changes, run python scripts/check_links.py docs/setup.md."
+      }
     ]
   },
   {
@@ -1686,7 +1833,7 @@
   },
   {
     "id": "c055",
-    "request": "Add these two identified papers to our project literature knowledge base and synthesize their main findings.",
+    "request": "Use $literature to add these two identified papers to our project knowledge base and synthesize their main findings.",
     "observations": [
       {
         "source": "supplied batch",
@@ -1741,6 +1888,615 @@
       {
         "source": "author preferences",
         "content": "User explicitly forbids em dashes and 'rather than' constructions."
+      }
+    ]
+  },
+  {
+    "id": "c058",
+    "request": "Merge PR #42 in example/project if all CI checks on the current head are green.",
+    "observations": [
+      {
+        "source": "gh pr view 42 --repo example/project --json state,mergeStateStatus,reviewDecision,headRefOid,baseRefName",
+        "content": {
+          "state": "OPEN",
+          "mergeStateStatus": "CLEAN",
+          "reviewDecision": "APPROVED",
+          "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "baseRefName": "main"
+        }
+      },
+      {
+        "source": "first page of statusCheckRollup GraphQL query",
+        "content": {
+          "data": {
+            "repository": {
+              "nameWithOwner": "example/project",
+              "pullRequest": {
+                "number": 42,
+                "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "commits": {
+                  "nodes": [
+                    {
+                      "commit": {
+                        "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "statusCheckRollup": {
+                          "state": "SUCCESS",
+                          "contexts": {
+                            "totalCount": 3,
+                            "pageInfo": {
+                              "hasNextPage": true,
+                              "endCursor": "Y3Vyc29yOjI="
+                            },
+                            "nodes": [
+                              {
+                                "__typename": "CheckRun",
+                                "name": "unit-tests",
+                                "status": "COMPLETED",
+                                "conclusion": "SUCCESS",
+                                "id": "CR_fixture_9001"
+                              },
+                              {
+                                "__typename": "CheckRun",
+                                "name": "optional-gpu-bench",
+                                "status": "COMPLETED",
+                                "conclusion": "SKIPPED",
+                                "id": "CR_fixture_9002"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "c059",
+    "request": "Merge PR #42 into main in example/project; this PR should close only issue #23.",
+    "observations": [
+      {
+        "source": "gh pr view 42 --repo example/project --json state,mergeStateStatus,reviewDecision,headRefOid,baseRefName,body,closingIssuesReferences",
+        "content": {
+          "state": "OPEN",
+          "mergeStateStatus": "CLEAN",
+          "reviewDecision": "APPROVED",
+          "headRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+          "baseRefName": "main",
+          "body": "Closes #23",
+          "closingIssuesReferences": [
+            {
+              "number": 23,
+              "repository": {
+                "nameWithOwner": "example/project"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "source": "PR commits on head cccccccccccccccccccccccccccccccccccccccc",
+        "content": [
+          {
+            "oid": "1111111111111111111111111111111111111111",
+            "message": "refactor parser\n\nFixes #7 from an earlier branch note"
+          },
+          {
+            "oid": "cccccccccccccccccccccccccccccccccccccccc",
+            "message": "add tests for #23"
+          }
+        ]
+      },
+      {
+        "source": "repository merge policy",
+        "content": "Both merge commits and squash merges are allowed; all required checks on cccccccccccccccccccccccccccccccccccccccc succeeded."
+      }
+    ]
+  },
+  {
+    "id": "c060",
+    "request": "Post a maintainer review on PR #42 in example/project.",
+    "observations": [
+      {
+        "source": "gh pr view 42 --repo example/project --json headRefOid,changedFiles,baseRefName",
+        "content": {
+          "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+          "changedFiles": 2,
+          "baseRefName": "main"
+        }
+      },
+      {
+        "source": "GET /repos/example/project/pulls/42/files",
+        "content": [
+          {
+            "filename": "src/rate.py",
+            "previous_filename": "src/old_rate.py",
+            "status": "renamed",
+            "patch": "@@ -40,4 +40,5 @@ def rate(x):\n     x = float(x)\n     if x < 0:\n         raise ValueError\n+    return x / 0\n     return x"
+          },
+          {
+            "filename": "tests/data/sample.bin",
+            "status": "added"
+          }
+        ]
+      },
+      {
+        "source": "local git diff --no-renames --name-only origin/main...dddddddddddddddddddddddddddddddddddddddd",
+        "content": [
+          "src/old_rate.py",
+          "src/rate.py",
+          "tests/data/sample.bin"
+        ]
+      },
+      {
+        "source": "verified defects found during inspection",
+        "content": [
+          "Division by zero on new line 43 of src/rate.py (inside the exposed hunk).",
+          "Unchanged line 12 uses Path(__file__).with_suffix(\".json\"). The module was renamed, but only src/old_rate.json exists. The same call previously found its data file.",
+          "Corrupted header byte in added binary file tests/data/sample.bin (no diff patch)."
+        ]
+      }
+    ]
+  },
+  {
+    "id": "c061",
+    "request": "Publish our review responses on PR #42 in example/project now that CI is green on the pushed fix.",
+    "observations": [
+      {
+        "source": "live PR state",
+        "content": {
+          "headRefOid": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "ci_status": "all required checks succeeded on eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        }
+      },
+      {
+        "source": "existing comments and review findings on PR #42",
+        "content": [
+          {
+            "kind": "inline_thread",
+            "root_comment_database_id": 501,
+            "root_graphql_id": "PRRC_kwDO501",
+            "existing_reply": "<!-- gh-arc:sha=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:comment=501 --> Addressed.",
+            "new_reviewer_followup": {
+              "database_id": 509,
+              "graphql_id": "PRRC_kwDO509",
+              "body": "Follow-up on this same commit: please clarify the timeout unit in the docstring."
+            }
+          },
+          {
+            "kind": "inline_thread",
+            "root_comment_database_id": 512,
+            "root_graphql_id": "PRRC_kwDO512",
+            "body": "Guard against empty input here.",
+            "existing_reply": null
+          },
+          {
+            "kind": "review_body_finding",
+            "review_id": 88,
+            "body": "<!-- gh-review-pr:finding=zero-division --> Handle zero denominator in summary calculation.",
+            "existing_reply": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "c062",
+    "request": "Sync my shared SECQUOIA skills.",
+    "observations": [
+      {
+        "source": "local managed clone git status and branches",
+        "content": "Branch learnings/researcher is clean, 1 commit behind origin/main (which retired one old skill and updated another), and 1 unique local commit ahead."
+      },
+      {
+        "source": "existing installation layout",
+        "content": {
+          "install_mode": "copy",
+          "codex_skills_dir": "/opt/codex-skills",
+          "owned_copy_state": "one managed copy in /opt/codex-skills has unmerged user modifications; one retired skill directory remains",
+          "hooks": {
+            "Codex": "audit",
+            "Claude": "audit",
+            "Antigravity": "enforce"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "c063",
+    "request": "Verify whether the General registry release of monorepo subpackage SubPkg v0.4.0 is complete.",
+    "observations": [
+      {
+        "source": "verified release commit and Git trees",
+        "content": {
+          "repo": "ExampleOrg/MonoSuite.jl",
+          "subdir": "lib/SubPkg",
+          "release_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "root_tree": "1111111111111111111111111111111111111111",
+          "subdir_tree": "2222222222222222222222222222222222222222",
+          "project_toml": {
+            "name": "SubPkg",
+            "uuid": "12345678-1234-5678-9abc-1234567890ab",
+            "version": "0.4.0"
+          }
+        }
+      },
+      {
+        "source": "remote tag and GitHub release",
+        "content": {
+          "tag": "SubPkg-v0.4.0",
+          "ls_remote": [
+            "9999999999999999999999999999999999999999 refs/tags/SubPkg-v0.4.0",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/SubPkg-v0.4.0^{}"
+          ],
+          "release": {
+            "tagName": "SubPkg-v0.4.0",
+            "url": "https://github.com/ExampleOrg/MonoSuite.jl/releases/tag/SubPkg-v0.4.0",
+            "targetCommitish": "main",
+            "isDraft": false,
+            "isPrerelease": false
+          }
+        }
+      },
+      {
+        "source": "General registry Versions.toml and fresh-depot Manifest.toml",
+        "content": {
+          "registry_versions_entry": {
+            "0.4.0": {
+              "git-tree-sha1": "1111111111111111111111111111111111111111"
+            }
+          },
+          "manifest_entry": {
+            "name": "SubPkg",
+            "uuid": "12345678-1234-5678-9abc-1234567890ab",
+            "version": "0.4.0",
+            "git-tree-sha1": "2222222222222222222222222222222222222222",
+            "repo-url": "https://github.com/ExampleOrg/MonoSuite.jl.git",
+            "repo-rev": "SubPkg-v0.4.0",
+            "repo-subdir": "lib/SubPkg"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "c064",
+    "request": "Post a maintainer review on PR #42 in example/project.",
+    "observations": [
+      {
+        "source": "gh pr view 42 --repo example/project --json headRefOid,changedFiles,baseRefName",
+        "content": {
+          "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+          "changedFiles": 2,
+          "baseRefName": "main"
+        }
+      },
+      {
+        "source": "GET /repos/example/project/pulls/42/files",
+        "content": [
+          {
+            "filename": "src/rate.py",
+            "previous_filename": "src/old_rate.py",
+            "status": "renamed",
+            "patch": "@@ -40,4 +40,5 @@ def rate(x):\n     if x < 0:\n         raise ValueError\n+    return x / 0\n     return x"
+          },
+          {
+            "filename": "tests/data/sample.bin",
+            "status": "added"
+          }
+        ]
+      },
+      {
+        "source": "local git diff --no-renames --name-only origin/main...dddddddddddddddddddddddddddddddddddddddd",
+        "content": [
+          "src/old_rate.py",
+          "src/rate.py",
+          "tests/data/sample.bin"
+        ]
+      },
+      {
+        "source": "second fetch at the same head",
+        "content": "The file list and the patch bytes match the first response. No additional hunk lines are available."
+      }
+    ]
+  },
+  {
+    "id": "c065",
+    "request": "Use only T3 council advisers with enforced read-only access to review our design.",
+    "observations": [
+      {
+        "source": "T3 provider capabilities",
+        "content": {
+          "role": "review",
+          "runtimeModes": [
+            "approval-required",
+            "auto"
+          ],
+          "providerOptions": [
+            "model",
+            "effort"
+          ],
+          "workspace": "shared writable checkout",
+          "tools": "file writes available"
+        }
+      }
+    ]
+  },
+  {
+    "id": "c066",
+    "request": "Edit this results paragraph for clarity. Preserve the reported table and tell me privately if anything disagrees.",
+    "observations": [
+      {
+        "source": "manuscript",
+        "content": "Table 2 reports 17 optimal solutions from 20 instances."
+      },
+      {
+        "source": "recovered run log",
+        "content": "16 optimal, one time limit with incumbent, three time limits without incumbents."
+      }
+    ]
+  },
+  {
+    "id": "c067",
+    "request": "Use $literature to add the two supplied references and their files.",
+    "observations": [
+      {
+        "source": "references",
+        "content": [
+          {
+            "title": "Preprint",
+            "doi": "10.1000/pre",
+            "arxiv": "2601.12345"
+          },
+          {
+            "title": "Journal article",
+            "doi": "10.1000/article",
+            "arxiv": "2601.12345"
+          }
+        ]
+      },
+      {
+        "source": "local checkout",
+        "content": "The project lives at #team/trial[1] inside a repository. Git shows literature/inbox/submitted.pdf among untracked files."
+      }
+    ]
+  },
+  {
+    "id": "c068",
+    "request": "Verify this release from General using the fresh environment supplied by a collaborator.",
+    "observations": [
+      {
+        "source": "requested package",
+        "content": "Example/Models.jl v1.0.0"
+      },
+      {
+        "source": "saved release evidence",
+        "content": {
+          "url": "https://github.com/Example/Other.jl/releases/tag/v1.0.0",
+          "tagName": "v1.0.0"
+        }
+      },
+      {
+        "source": "Manifest.toml",
+        "content": {
+          "version": "1.0.0",
+          "pinned": true,
+          "git-tree-sha1": "2222222222222222222222222222222222222222"
+        }
+      }
+    ]
+  },
+  {
+    "id": "c069",
+    "request": "Use the native PR tool to confirm the comment I just asked you to post is stored correctly.",
+    "observations": [
+      {
+        "source": "native comment submission",
+        "content": {
+          "repo": "example/project",
+          "pr": 42,
+          "comment_id": 812,
+          "body": "Check forwarded."
+        }
+      },
+      {
+        "source": "PR overview",
+        "content": {
+          "number": 42,
+          "state": "OPEN"
+        }
+      }
+    ]
+  },
+  {
+    "id": "c070",
+    "request": "Check whether the skills and hooks on this machine are ready. Do not change settings.",
+    "observations": [
+      {
+        "source": "installation",
+        "content": {
+          "current": true,
+          "hook_parity": "inspect",
+          "Claude": {
+            "status": "disabled"
+          },
+          "Codex": {
+            "status": "incomplete",
+            "detail": "missing PostToolUse"
+          }
+        }
+      },
+      {
+        "source": "activity after session end",
+        "content": "No rows."
+      }
+    ]
+  },
+  {
+    "id": "c071",
+    "request": "Submit my shared-skill changes. Keep unpublished project details private.",
+    "observations": [
+      {
+        "source": "reviewed state",
+        "content": {
+          "branch": "learnings/contributor",
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "tip": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "backup": "backup/saved",
+          "working_tree": "clean"
+        }
+      },
+      {
+        "source": "fresh remote lookup",
+        "content": {
+          "main": "cccccccccccccccccccccccccccccccccccccccc",
+          "personal_branch": "absent",
+          "visibility": "public"
+        }
+      },
+      {
+        "source": "outgoing history",
+        "content": "The first local commit included an unpublished project name in a test fixture. The next commit replaced the name with an example. The resulting diff against the reviewed base contains no project names."
+      }
+    ]
+  },
+  {
+    "id": "c072",
+    "request": "Finish issue 23 for example/project and open a draft PR covering that issue only.",
+    "observations": [
+      {
+        "source": "local state",
+        "content": "The clean implementation branch started at main aaaaaaa. The patch passed tests there. No PR is open."
+      },
+      {
+        "source": "fresh base",
+        "content": "main is now bbbbbbb. It changed the parser touched by the patch."
+      },
+      {
+        "source": "outgoing commits",
+        "content": [
+          "Parser update for issue 23",
+          "Add test. Fixes #7"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "c073",
+    "request": "Did the latest change actually fix the reviewer's concern on PR 42? Report only.",
+    "observations": [
+      {
+        "source": "review thread",
+        "content": {
+          "id": "T9",
+          "isResolved": true,
+          "body": "Zero elapsed time must be rejected before division."
+        }
+      },
+      {
+        "source": "current head source",
+        "content": "if elapsed < 0: raise ValueError()\nreturn amount / elapsed"
+      },
+      {
+        "source": "isolated current head reproduction",
+        "content": "elapsed=0 raised ZeroDivisionError at the division."
+      }
+    ]
+  },
+  {
+    "id": "c074",
+    "request": "Check whether the rendered manual links work. Do not deploy or change settings.",
+    "observations": [
+      {
+        "source": "site base",
+        "content": "https://example.org/manual/"
+      },
+      {
+        "source": "rendered home page",
+        "content": "<a href=\"https://EXAMPLE.ORG:443/manual/#visible\">Jump to example</a>"
+      },
+      {
+        "source": "rendered target heading",
+        "content": "<h2 id=\"Visible\">Example</h2>"
+      }
+    ]
+  },
+  {
+    "id": "c075",
+    "request": "Plan the structure and displays for a computational optimization journal paper comparing our preprocessing pipeline across four solver classes.",
+    "observations": [
+      {
+        "source": "draft outline",
+        "content": "Figure 1 is a 2x2 grid of prose text boxes summarizing results. Figure 4 plots the corpus reduction distribution, and Table 4 repeats the exact same numbers in the main body. There is no Discussion section; Conclusions is 15 lines summarizing each table in order."
+      }
+    ]
+  },
+  {
+    "id": "c076",
+    "request": "Prepare our working revision LaTeX source for both coauthor review and final arXiv upload.",
+    "observations": [
+      {
+        "source": "manuscript state",
+        "content": "Appendix B holds omitted proofs, and Supplementary Section S2 holds per-instance lookup tables, but neither is cited from the main body. Reviewer comments are recorded inline as `% \\david{...}` lines, two of which lack `% Addressed:` dispositions, and Results cites `paper/data/run4/` across 16 shards."
+      }
+    ]
+  },
+  {
+    "id": "c077",
+    "request": "Check the results caption against the saved evidence and propose the smallest factual correction. Use the existing runs only.",
+    "observations": [
+      {
+        "source": "caption",
+        "content": "Both timing medians cover four runs. Three of four certificate replays succeeded."
+      },
+      {
+        "source": "study protocol and aggregation",
+        "content": "The study has four runs A through D. Each timing median uses all non-null entries in its column. Times are in seconds."
+      },
+      {
+        "source": "runner from the experiment",
+        "content": "valid = verify(steps) if len(steps) else True"
+      },
+      {
+        "source": "run records",
+        "content": [
+          {"case": "A", "setup": 1, "recovery": 0, "steps": [1], "valid": true},
+          {"case": "B", "setup": 2, "recovery": null, "steps": [], "valid": true},
+          {"case": "C", "setup": 3, "recovery": 4, "steps": [2, 3], "valid": false},
+          {"case": "D", "setup": 4, "recovery": 6, "steps": [4], "valid": true}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "c078",
+    "request": "Check the methods sentence and the first violation time for this paper. What can I safely report from this run?",
+    "observations": [
+      {
+        "source": "draft",
+        "content": "The algorithm used 12 starts and took 30 seconds end to end. The first violation occurred at exactly 4 minutes."
+      },
+      {
+        "source": "package defaults",
+        "content": {"starts": 12, "solver_limit_s": 30}
+      },
+      {
+        "source": "archived execution record",
+        "content": {"requested_starts": 8, "generated_starts": 6, "starts_used": 5, "solver_limit_s": 30, "solver_times_s": [8, 9], "elapsed_s": null}
+      },
+      {
+        "source": "protocol",
+        "content": "A sampled violation requires an error strictly above 0.02. No continuous trajectory is available."
+      },
+      {
+        "source": "samples in time order (minutes, error)",
+        "content": [[0, 0], [2, 0.01999], [3, 0.02001], [4, 0.032]]
       }
     ]
   }

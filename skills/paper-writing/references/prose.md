@@ -6,7 +6,7 @@ This file has two parts. The first part gives the rules for sentences and paragr
 
 A reader should understand each sentence on the first reading.
 
-- Give each paragraph one point, and state the point early, normally in the first sentence. Open the paragraph so that the reader knows what it is about and how it follows from the text before it, as in "On the instances of Section 5, the method ...". Split a paragraph that makes two points. A reader who reads only the first sentence of each paragraph should still be able to follow the argument.
+- Give each paragraph one point, and state the point early, normally in the first sentence. Open the paragraph so that the reader knows what it is about and how it follows from the text before it, as in "On the instances of Section 5, the method ...". A paragraph may establish a definition, explain a mechanism, supply evidence, or draw an inference, and its contribution to the section must be clear. Split a paragraph that makes two points. A reader who reads only the first sentence of each paragraph should still be able to follow the argument.
 - Use common words and the established terms of the field. Use the same term for the same thing in the whole paper, because a reader assumes that a different word means a different thing.
 - In most sentences, put the information that the reader already has at the start and the new information at the end. Keep the subject close to its verb. Express an action with a verb. For example, write "we analyze", and do not write "we perform an analysis of".
 - Give most sentences one main idea. Write full sentences, and keep the words that connect ideas, such as "because", "so", "although", and "that". Without these words the text is shorter, but the reader has to work out how the ideas are related. Use a connecting word only for a relation that holds: "because" states a cause, and "while" and "conversely" state a contrast.
@@ -28,7 +28,7 @@ To correct a pattern, decide what the sentence was meant to tell the reader, and
 ### Signals in place of statements
 
 - Statements of importance. A sentence or clause says that a point matters, is worth noting, is key, or is interesting, and does not give the reason. Give the consequence, or delete the statement.
-- Clauses about significance at the end of a sentence. An example is ", highlighting the need for scalable methods". Check whether the clause states a consequence that the paper supports. If it does, keep the consequence in the clearest form. If it only praises the result, delete it.
+- Clauses about significance at the end of a sentence. An example is ", highlighting the need for scalable methods". Check whether the clause states a consequence that the paper supports. If it does, keep the consequence in the clearest form. If it only praises the result, delete it. When deleting an empty clause leaves a section or paragraph with no statement of its consequence, state the supported theoretical, algorithmic, or operational consequence directly.
 - Definition by contrast. The text says "not X but Y", "rather than merely X", "more than just X", or "X, not Y", and nobody proposed X. State Y. Keep the contrast if the reader may believe X or if the paper compares against X.
 - Preparation for a point. The text announces a point before it makes the point, asks a rhetorical question and then answers it, or puts the point after a colon for effect. Delete the preparation and keep the point.
 - Figures of speech. A metaphor or a personification is used where a literal statement is available, for example a term that "does the heavy lifting", a solver that "struggles", or a result that "tells a story". Write the literal statement.
@@ -68,6 +68,7 @@ To correct a pattern, decide what the sentence was meant to tell the reader, and
 - Em dashes.
 - Text about the text. The paper comments on how it was written, revised, or checked, describes what changed since an earlier draft, or addresses the authors, a referee, or a chat user.
 - Words that indicate project history. Examples are "historical", "updated", "now", "rerun", "fixed", "earlier version", "frozen", "ongoing", "so far", "snapshot", and "will be released". Check each one. Most of them belong to a description of the project, and the reader does not need it; write the paper as of its publication.
+- Revision-loop caveat accretion. Repeated agent review rounds tend to inject defensive disclaimers, repository paths, worker shard counts, and developer bug notes into every section. Keep only boundary conditions that change what a result means, state each one once in positive form, and remove execution plumbing from the paper.
 
 ### Tendencies of each model family
 

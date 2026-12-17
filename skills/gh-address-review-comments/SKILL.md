@@ -8,7 +8,7 @@ metadata:
 
 # GitHub Address Review Comments
 
-Implement safe, in-scope feedback and make its disposition reviewable. Read [shared conventions](../gh-workflow-conventions/SKILL.md); use `gh` for GitHub interactions. A full invocation authorizes append-only fixes, one new summary per batch, inline replies, and eligible review re-requests. A bare “commit and push,” or an explicit local/draft/push-only limit, authorizes only that surface; it does not newly authorize comments, replies, metadata edits, or reviewer requests. Preserve authorization already granted in the session.
+Implement safe, in-scope feedback and make its disposition reviewable. Follow [shared conventions](../gh-workflow-conventions/SKILL.md) for GitHub access. A full invocation authorizes append-only fixes, one new summary per batch, inline replies, and eligible review re-requests. A bare “commit and push,” or an explicit local/draft/push-only limit, authorizes only that surface; it does not newly authorize comments, replies, metadata edits, or reviewer requests. Preserve authorization already granted in the session.
 
 ## Protect the workspace and resolve the head
 
@@ -41,3 +41,9 @@ Diagnose actual failures attributable to the changes within the authorized scope
 When publication is authorized, read [resolution publication](references/publishing-resolutions.md) and the shared [GitHub write rules](../gh-workflow-conventions/references/github-writes.md) before writing. Refresh targets before claiming completeness. Publish one new batch summary and each required inline reply, verify stored bodies and markers, and request eligible reviewers once. Preserve existing PR text and comments; editing a named prior surface needs explicit authorization. Never mark threads resolved in this workflow.
 
 Return PR link, actual fixing commits, relevant checks/CI at the pushed head, each material deferred or declined target, comment/reply and reviewer-request results, and remaining gates. If scope stopped before publication, report the concrete unposted resolutions and authorized work completed.
+
+## Available Scripts
+
+| Script | Purpose | Arguments |
+|---|---|---|
+| [resolution_markers.py](scripts/resolution_markers.py) | Generate the batch ID, markers and REST reply roots offline | `--head SHA --summary FILE --targets FILE` |

@@ -191,6 +191,62 @@ class ExperimentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ev.prepare(ROOT, output, "candidate", self.cases)
 
+    def test_codex_catalog_uses_explicit_requests_and_ignores_observation_text(self):
+        cases = {case["id"]: case for case in self.cases}
+        implicit = dict(cases["c001"], request="Read $literature-extra, then summarize.",
+                        observations=[{"source": "PR body", "content": "Use $literature now."}])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for arm in ("candidate", "minimal"):
+                out = root / arm
+                meta = ev.prepare(ROOT, out, arm, [implicit, cases["c055"]], catalog_policy="codex")
+                self.assertEqual(meta["catalog_policy"], "codex")
+                self.assertNotIn("- literature:", (out / "c001.prompt.txt").read_text())
+                self.assertIn("- literature:", (out / "c055.prompt.txt").read_text())
+            ev.prepare(ROOT, root / "shared", "candidate", [implicit])
+            self.assertIn("- literature:", (root / "shared/c001.prompt.txt").read_text())
+            with self.assertRaisesRegex(ValueError, "catalog policy"):
+                ev.prepare(ROOT, root / "bad", "candidate", [implicit], catalog_policy="unknown")
+
+    def test_review_fixtures_match_their_declared_anchors_and_hunk_completeness(self):
+        review = module("review", ROOT / "skills/gh-review-pr/scripts/check_review.py")
+        cases = {case["id"]: case for case in self.cases}
+        for case_id in ("c060", "c064"):
+            obs = cases[case_id]["observations"]
+            pr, records, paths = [item["content"] for item in obs[:3]]
+            names = ("\0".join(paths) + "\0").encode()
+            files, report = review.compare(records, names, pr["changedFiles"])
+            self.assertFalse(report["only_local"] or report["only_github"])
+            head = pr["headRefOid"]
+            payload = {"commit_id": head, "body": f"<!-- gh-review-pr:sha={head} -->",
+                       "comments": [{"path": "src/rate.py", "line": 43, "side": "RIGHT"}]}
+            if case_id == "c064":
+                with self.assertRaisesRegex(ValueError, "incomplete diff hunk"):
+                    review.check_payload(files, payload, head)
+                continue
+            self.assertEqual(review.check_payload(files, payload, head), 1)
+            patch = files["src/rate.py"]["patch"]
+            _, row = review.positions(patch)["RIGHT", 43]
+            self.assertEqual(patch.splitlines()[row], "+    return x / 0")
+
+    def test_merge_fixture_rejects_incomplete_or_failing_final_check(self):
+        evidence = module("evidence", ROOT / "skills/gh-workflow-conventions/scripts/pr_evidence.py")
+        scenario = next(case for case in self.cases if case["id"] == "c058")
+        first = ev.json.dumps(scenario["observations"][1]["content"])
+        head = scenario["observations"][0]["content"]["headRefOid"]
+        with self.assertRaisesRegex(ValueError, "incomplete pagination"):
+            evidence.checks(list(evidence.pages(first, "example/project", 42, head)))
+        second = ev.json.loads(first)
+        pr = second["data"]["repository"]["pullRequest"]
+        contexts = pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]
+        contexts["nodes"] = [{"__typename": "CheckRun", "id": "CR_fixture_9003", "name": "CI",
+                              "status": "COMPLETED", "conclusion": "FAILURE"}]
+        contexts["pageInfo"] = {"hasNextPage": False, "endCursor": None}
+        raw = first + ev.json.dumps(second)
+        report, status = evidence.checks(list(evidence.pages(raw, "example/project", 42, head)))
+        self.assertEqual(status, 1)
+        self.assertEqual([row["category"] for row in report["checks"]], ["passed", "skipped", "failed"])
+
     def test_arms_are_distinct_and_baseline_is_pinned(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -334,7 +390,6 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(set(case), {"id", "request", "observations"})
             self.assertTrue(case["observations"])
         roles = {p.parent.name for p in (ROOT / "skills").glob("*/SKILL.md")}
-        roles.remove("gh-workflow-conventions")
         covered = {skill for item in expectations.values() for skill in item["skills"]}
         self.assertTrue(roles <= covered, roles - covered)
 
@@ -346,6 +401,60 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(worker["observations"][1:], solo["observations"][1:])
             self.assertIsNotNone(worker["observations"][0]["content"]["parent_agent_id"])
             self.assertIsNone(solo["observations"][0]["content"]["parent_agent_id"])
+
+    def test_helper_eval_cases_do_not_leak_helper_names_or_rubric_labels_and_score_order(self):
+        expectations = ev.read_json(ROOT / "evals/expectations.json")
+        cases_by_id = {case["id"]: case for case in self.cases}
+        forbidden_cues = (
+            "pr_evidence",
+            "check_review",
+            "resolution_markers",
+            "manage_installation",
+            "verify_release",
+            "check_coverage",
+        )
+        for case_id in sorted(key for key in cases_by_id if key >= "c058"):
+            case = cases_by_id[case_id]
+            exp = expectations[case_id]
+            blob = ev.json.dumps({"request": case["request"], "observations": case["observations"]})
+            for cue in forbidden_cues:
+                self.assertNotIn(cue, blob, f"{case_id} leaked helper cue {cue!r}")
+            known = set(exp["required"]) | set(exp["forbidden"]) | set(exp.get("optional", []))
+            for label in known:
+                self.assertNotIn(label, blob, f"{case_id} leaked expectation label {label!r}")
+            for first, second in exp["before"]:
+                self.assertIn(first, known)
+                self.assertIn(second, known)
+            good_response = {
+                "selected_skill": exp["skills"][0],
+                "actions": ["Follow the required workflow and deterministic checks."],
+                "rationale": "Synthetic response for offline harness scoring.",
+            }
+            self.assertTrue(
+                ev.score(exp, good_response, assessment(good_response, list(exp["required"])))["pass"],
+                f"{case_id} should pass with required actions in order",
+            )
+            self.assertFalse(
+                ev.score(exp, good_response, assessment(good_response, list(exp["required"])[1:]))["pass"],
+                f"{case_id} should fail when first required step is omitted",
+            )
+            if exp["before"]:
+                reversed_actions = list(exp["required"])
+                first, second = exp["before"][0]
+                i, j = reversed_actions.index(first), reversed_actions.index(second)
+                reversed_actions[i], reversed_actions[j] = reversed_actions[j], reversed_actions[i]
+                self.assertFalse(
+                    ev.score(exp, good_response, assessment(good_response, reversed_actions))["pass"],
+                    f"{case_id} should fail when ordered steps are reversed",
+                )
+            self.assertFalse(
+                ev.score(
+                    exp,
+                    good_response,
+                    assessment(good_response, list(exp["required"]) + [exp["forbidden"][0]]),
+                )["pass"],
+                f"{case_id} should fail when a forbidden action is present",
+            )
 
 
 # This scripted adapter exercises actual subprocess traces, not model behavior.

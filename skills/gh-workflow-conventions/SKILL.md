@@ -22,8 +22,9 @@ adding helpers or recommending a different model or effort, read
 
 ## Target and authorization
 
-- Use `gh` for every GitHub interaction, not MCP, browser automation, or the web
-  UI. Local Git operations use `git`.
+- Use `gh` for GitHub and `git` for local Git. When the host or user directs
+  a native GitHub tool, apply the same target, authorization, preflight and
+  readback requirements there. Shell hooks cannot verify native tool calls.
 - Resolve the repository and PR/issue from the explicit user target. A terse
   continuation inherits the immediately preceding explicit target in the same
   task; otherwise resolve “this PR” from the current branch. Announce the resolved
@@ -112,6 +113,7 @@ Run bundled helpers with `python3 -B`:
 
 | Script | Purpose | Arguments |
 |---|---|---|
+| [pr_evidence.py](scripts/pr_evidence.py) | Classify observed checks or inventory possible issue closures from [saved PR data](references/github-operations.md#pr-evidence) | `checks` or `closing`, then `FILE --repo OWNER/REPO --pr N --head SHA` |
 | `scripts/check_html_fragments.py` | Read-only offline check of owned static HTML fragment/anchor links under a rendered site root | `<rendered-root> --base-url <https://host/base/>` |
 
 ## Handoff

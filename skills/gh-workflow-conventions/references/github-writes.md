@@ -51,6 +51,10 @@ publication owner under [delegation guidance](delegation.md). A sentinel absence
 check does not reserve the target against another publisher. This adds no owner
 handoff requirement to an ordinary solo invocation.
 
+Use the same separate steps with host-directed native tools. Check returned
+fields directly. A header-only response, silent command or still-running process
+cannot establish the current state.
+
 1. Finish local preparation and make the payload reviewable. Read the target's
    live identity, state, head, and operation-specific gates in a separate `gh`
    command with literal repository scope. Inspect the result before writing.
@@ -71,11 +75,26 @@ For hook-tracked writes, use a numbered per-target read such as `gh pr view`,
 `gh issue view`, or the exact-object REST endpoint (including `git/ref/<ref>` or
 `git/matching-refs/<ref>` for REST `git/refs/<ref>` changes). Pair single-node
 GraphQL mutations such as `resolveReviewThread` one per call with `node(id: ...)`
-preflight and readback. For repository creation (`gh repo create <owner>/<name>`
+preflight and readback. For PR or issue creation (`gh pr create`,
+`gh issue create`, or REST `POST repos/<owner>/<repo>/pulls` / `issues`),
+inspect `gh pr list` / `gh issue list` (or `GET repos/<owner>/<repo>/pulls` /
+`issues`) first, and verify the created object with `gh pr view <num>` /
+`gh issue view <num>` (or `GET repos/<owner>/<repo>/pulls/<num>` /
+`issues/<num>`) afterward; serialize multiple creations in the same
+repository—complete the exact view/GET readback (a list read does not clear
+pending creation readback) before running a fresh list preflight for the next
+creation. For repository creation (`gh repo create <owner>/<name>`
 or REST `POST orgs/<owner>/repos`), inspect `gh repo list <owner>` or
 `GET orgs/<owner>/repos` (or `users/<owner>/repos`) first, and verify the
 created repository with `gh repo view <owner>/<name>` or
-`GET repos/<owner>/<name>`. A batched GraphQL read can verify live state while
+`GET repos/<owner>/<name>`. For collaborator or repository-invitation mutations
+(`PUT`/`DELETE repos/<owner>/<repo>/collaborators/<user>`,
+`PATCH`/`DELETE repos/<owner>/<repo>/invitations/<id>`), inspect
+`GET repos/<owner>/<repo>/collaborators`,
+`GET repos/<owner>/<repo>/collaborators/<user>/permission`, or
+`GET repos/<owner>/<repo>/invitations` beforehand as applicable, and verify the
+resulting active permission or pending invitation via those same endpoints
+afterward. A batched GraphQL read can verify live state while
 the hook records an opaque target. If that triggers an unverified-write alert,
 reread the exact object before handoff or retry.
 
@@ -93,11 +112,12 @@ proven-unapplied targets, in smaller batches if needed.
 - Follow applicable templates without irrelevant boilerplate. Carry acceptance
   criteria into implementation PRs with their satisfied/deferred status. Keep
   published text focused on the problem, change, and useful evidence.
-- Only use intended issue-closing keywords. GitHub can honor them in commit
-  messages and incidental body prose as well as the closing section. When issue
-  closure matters, inspect messages and `closingIssuesReferences`; a correcting
-  comment does not clear a body/commit closing reference. A body change requires
-  its own authorization; do not rewrite pushed commits to remove a keyword.
+- Only use intended issue-closing keywords. Inspect proposed messages and bodies
+  before publication. For existing PRs where closure matters, run
+  [PR evidence](github-operations.md#pr-evidence) in `closing` mode.
+  `closingIssuesReferences` can omit commit-only keywords. A correcting comment
+  cannot clear a reference. Body changes need authorization and pushed commits
+  must keep their history.
 - Match an issue's closure reason to the authorized disposition. Bounded
   non-reproduction alone neither proves a fix nor authorizes closure. If the user
   elects to close as not currently actionable, use `not_planned`, record the tested
@@ -110,8 +130,9 @@ proven-unapplied targets, in smaller batches if needed.
   For literature-backed claims or DOI/publisher links, use
   [scientific verification](scientific-verification.md); publisher anti-bot 403/429
   responses alone do not establish a broken DOI.
-- Target replies to the latest actionable comment ID. GitHub may attach a nested
-  reply to the root; retain the addressed-comment marker and exact permalink.
+- Address the latest actionable comment in the marker and exact permalink.
+  Send the [REST review reply](https://docs.github.com/en/rest/pulls/comments#create-a-reply-for-a-review-comment)
+  to the thread's top-level comment ID, including for follow-ups.
 - For review requests, verify `reviewRequests`, not an earlier approval. If a
   formal request fails, report the failure; use a comment fallback only when the
   authorized workflow includes it. Do not silently substitute another surface.

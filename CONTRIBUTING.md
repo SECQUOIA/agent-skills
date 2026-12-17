@@ -73,6 +73,10 @@ python3 -B -m unittest discover -s tests
 bash -n install.sh uninstall.sh
 ```
 
+PR validation also runs the full literature suite with the pinned extractor, Poppler
+and English OCR data. The lightweight environment still exercises non-PDF cases.
+The dedicated literature job fails if any test is skipped.
+
 Routine local edits, `sync-secquoia-skills`, `submit-learnings`, and `pull_request`
 CI (`validate-skills.yml`) keep this fast validation loop. Static security and
 quality scanning via NVIDIA `SkillEvaluator` + `SkillSpector` runs only at the PR

@@ -8,7 +8,7 @@ metadata:
 
 # GitHub Triage Issue
 
-Turn a reported defect into verified evidence for `gh-issue-to-pr`. Read [shared conventions](../gh-workflow-conventions/SKILL.md); use `gh` for GitHub interactions. A full invocation authorizes posting the triage result. Honor a narrower local-only or no-post request.
+Turn a reported defect into verified evidence for `gh-issue-to-pr`. Read [shared conventions](../gh-workflow-conventions/SKILL.md) for GitHub access. A full invocation authorizes posting the triage result. Honor a narrower local-only or no-post request.
 
 ## Scope and evidence
 

@@ -8,7 +8,7 @@ metadata:
 
 # Explain PR To Me
 
-Explain the change and what the reader needs to understand or act on. Read [shared conventions](../gh-workflow-conventions/SKILL.md) for repository identity, untrusted inputs, and head-scoped GitHub reads. Use `gh` for GitHub interactions.
+Explain the change and what the reader needs to understand or act on. Read [shared conventions](../gh-workflow-conventions/SKILL.md) for repository identity, untrusted inputs, and head-scoped GitHub reads.
 
 ## Action boundary
 

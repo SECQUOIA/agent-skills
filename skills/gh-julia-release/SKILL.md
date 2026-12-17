@@ -103,16 +103,16 @@ check the version before costly precompilation; keep the final import gate.
 If General is merged but default installation resolves the prior version, retry
 with a new depot after a bounded wait and report propagation pending if necessary.
 
-Verify the GitHub release and relevant workflows. For either distribution path,
-require the tag's dereferenced SHA (not its tag-object SHA) to equal the verified
-release commit. A mismatch stops publication completion; apply the same explicit
-authorization boundary before any retargeting.
-A release's branch-valued `targetCommitish` does not override
-the tag's actual target.
-For General, also require the version's registry `git-tree-sha1`, the verified
-release package tree (the package subtree for a monorepo) and the installed
-manifest tree to match. A matching version number alone does not establish that
-users received the verified source.
+Verify the GitHub release and relevant workflows, then compare the pinned tag,
+release, package tree (the package subtree for a monorepo), registry (for General),
+and fresh-depot manifest with [pinned release verification](references/release-verification.md).
+For either distribution path, require the tag's dereferenced SHA (not its
+tag-object SHA) to equal the verified release commit; a branch-valued release
+`targetCommitish` does not override the tag's actual target. For General, also
+require the version's registry `git-tree-sha1`, verified release package tree,
+and installed manifest tree to match—a matching version number alone does not
+establish that users received the verified source. Any mismatch stops publication
+completion; apply the same explicit authorization boundary before any retargeting.
 
 Post downstream updates only when requested and after installation/import succeed.
 Check the target before posting; include the applicable PRs, release and install
@@ -121,3 +121,9 @@ evidence without duplicate updates.
 Report publication and any pending gates separately: distribution path, release
 commit/tag, PR and release links, exact install verification, relevant checks,
 and requested downstream updates.
+
+## Available Scripts
+
+| Script | Purpose | Arguments |
+|---|---|---|
+| `scripts/verify_release.py` | Verify pinned tag, release, package tree, registry, and manifest evidence offline | `--mode general\|url --project FILE --release-commit SHA --package-tree SHA --ls-remote-tags FILE --release-json FILE --manifest FILE --repo OWNER/REPO [--subdir DIR] [--tag TAG] [--registry-versions FILE] [--registry-package FILE] [--installed-project FILE]` |

@@ -391,6 +391,60 @@ class TargetResolutionTests(unittest.TestCase):
             "unresolved_target",
         )
 
+    def test_collaborator_and_invitation_target_resolution(self):
+        tracked_cases = (
+            (
+                "gh api repos/EXAMPLE/sample-project/collaborators",
+                "read",
+                True,
+                "EXAMPLE/sample-project:collaborators:list",
+            ),
+            (
+                "gh api repos/EXAMPLE/sample-project/collaborators/test-user42/permission",
+                "read",
+                True,
+                "EXAMPLE/sample-project:collaborator:test-user42",
+            ),
+            (
+                "gh api -X PUT repos/EXAMPLE/sample-project/collaborators/test-user42 -f permission=push",
+                "write",
+                False,
+                "EXAMPLE/sample-project:collaborator:test-user42",
+            ),
+            (
+                "gh api repos/EXAMPLE/sample-project/invitations",
+                "read",
+                True,
+                "EXAMPLE/sample-project:invitations:list",
+            ),
+            (
+                "gh api -X DELETE repos/EXAMPLE/sample-project/invitations/123456789",
+                "write",
+                False,
+                "EXAMPLE/sample-project:invitation:123456789",
+            ),
+        )
+        for command, kind, read_eligible, label in tracked_cases:
+            with self.subTest(command=command):
+                op = self.classify(command)
+                self.assertEqual(op.kind, kind)
+                self.assertEqual(op.read_eligible, read_eligible)
+                self.assertEqual(op.workflow_label, label)
+                self.assertEqual(
+                    ledger._target_resolution(op.workflow_key, op.workflow_label),
+                    "tracked_target",
+                )
+        for dynamic_cmd in (
+            'gh api -X PUT "repos/EXAMPLE/sample-project/collaborators/$USER" -f permission=push',
+            'gh api -X DELETE "repos/EXAMPLE/sample-project/invitations/$INVITE_ID"',
+        ):
+            with self.subTest(command=dynamic_cmd):
+                op = self.classify(dynamic_cmd)
+                self.assertEqual(
+                    ledger._target_resolution(op.workflow_key, op.workflow_label),
+                    "unresolved_target",
+                )
+
     def test_legacy_uncertainty_inference_is_read_only_and_history_is_preserved(self):
         with contextlib.closing(ledger.connect_database(self.state)) as connection:
             ledger.record_encounter(
