@@ -69,12 +69,12 @@ fingerprints:
   rule_id: AS1
   file: references/runtime-settings.md
   reason: Reference documentation naming Antigravity's documented skill and hook configuration paths (~/.gemini/config/).
-- hash: sha256:c9de07566c3ef3e45ac7157a42b5e2a7535864aebd5be6b0620e3f21673ed0b2
+- hash: sha256:3b1a78cc4fd22e06696bce2874050ef8a1fb0c68ad2672e10a71ff9ef1d45b7f
   rule_id: AST5
   file: scripts/remote_run.py
   reason: Intentional shell-free os.execvpe argv handoff inside the resource-claimed remote_run.py worker
     child.
-- hash: sha256:a8af5b4e946cbfd8dc57dfc288129ead3503ff5f10d11ac216da9e63b2164006
+- hash: sha256:2201d2a932415a34a370e6957fc9bfcbb1c0bfcbdb9f71adc118368452b6e15e
   rule_id: AST4
   file: scripts/remote_run.py
   reason: shell=False argv-array subprocess.Popen spawning python -B remote_run.py _worker for local process
@@ -88,7 +88,7 @@ fingerprints:
   file: SKILL.md
   reason: allowed-tools is intentionally omitted so remote-runs remains portable across Codex, Claude
     Code, and Antigravity.
-- hash: sha256:a7b70c5312d74e4a521082f6d4cc736716da629fe0a2f7b0a34908fb2628a5d9
+- hash: sha256:224dab7faf310efd32e72eeb5dd859925443932c5858e1a0d7e88c735eb0e856
   rule_id: E2
   file: scripts/remote_run.py
   reason: Passes the caller environment to the supervised local experiment with thread limits and
@@ -107,7 +107,7 @@ fingerprints:
   rule_id: TM3
   file: references/shared-hosts.md
   reason: Negated security prohibition ('Do not create a world-writable shared service') in shared-hosts.md.
-- hash: sha256:b4f61c489c1dbe747fed6489c798314c4fbd2446df9c41bdfc05c752a9e02290
+- hash: sha256:7700432a6c5dbea464b25fa80fb7e4f26f2a5c38d28f75faef4fd5415939d442
   rule_id: TM3
   file: scripts/remote_run.py
   reason: Defensive permission check in remote_run.py that rejects sticky or world-writable state directories.
@@ -141,11 +141,11 @@ fingerprints:
   rule_id: TT3
   file: scripts/lit.py
   reason: lit.py get restricts production requests to an explicit HTTPS scholarly-host allowlist with redirects disabled and sends the optional Semantic Scholar x-api-key only to https://api.semanticscholar.org.
-- hash: sha256:e5907905002259548be451916f356347d119907d843683454ebe3a9ce9b98321
+- hash: sha256:0ecad93b06e411477a710bbaaff9dd62653d1c7a948c8d4aa20e210fd6a3c860
   rule_id: LP3
   file: SKILL.md
   reason: allowed-tools is intentionally omitted so shared SECQUOIA skills remain portable across Codex, Claude Code, and Antigravity.
-- hash: sha256:e021c7d75a62174a2f148e10daf84a275f39fd0a958dd4dadfa3d61ee693765d
+- hash: sha256:11c7a6b255c3377fab1302ae6772fb53ac040bbcfd5f50e380edffc04d255a3b
   rule_id: RA2
   file: SKILL.md
   reason: Instruction to keep the project literature KB in .gitignore so copyrighted PDFs stay untracked, not unauthorized persistence.
