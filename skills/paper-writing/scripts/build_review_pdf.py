@@ -21,6 +21,7 @@ import tempfile
 from pathlib import Path
 
 INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]+)\}")
+INCLUDE_RE = re.compile(r"\\include\{([^}]+)\}")
 BIB_CMD_RE = re.compile(r"\\(?:no)?bibliography\s*\{([^}]+)\}")
 ADDBIB_CMD_RE = re.compile(r"\\addbibresource(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}")
 ROOT_BUILD_ARTIFACT_SUFFIXES = (
@@ -242,20 +243,22 @@ def _resolve_child_tex(base_dir: Path, raw_target: str) -> Path | None:
     target = raw_target.strip()
     if not target or "\\" in target:
         return None
-    for candidate in (base_dir / target, base_dir / f"{target}.tex"):
-        if candidate.is_file() and candidate.suffix == ".tex":
-            try:
-                candidate.resolve().relative_to(base_dir.resolve())
-            except ValueError:
-                return None
-            return candidate.resolve()
+    base_resolved = base_dir.resolve()
+    for candidate in (base_resolved / target, base_resolved / f"{target}.tex"):
+        norm_candidate = Path(os.path.abspath(candidate))
+        if (
+            candidate.is_file()
+            and candidate.suffix == ".tex"
+            and norm_candidate.is_relative_to(base_resolved)
+        ):
+            return norm_candidate
     return None
 
 
 def _collect_local_tex_files(main_tex: Path) -> set[Path]:
     root_dir = main_tex.parent.resolve()
     found: set[Path] = set()
-    stack = [main_tex.resolve()]
+    stack = [root_dir / main_tex.name]
     while stack:
         current = stack.pop()
         if current in found:
@@ -271,65 +274,100 @@ def _collect_local_tex_files(main_tex: Path) -> set[Path]:
     return found
 
 
-def _bib_source_is_reachable(raw_target: str, src_root: Path) -> bool:
-    target = raw_target.strip()
-    if not target or "\\" in target:
-        return False
-    candidates = (target,) if target.endswith(".bib") else (target, f"{target}.bib")
-    for name in candidates:
-        in_tree = src_root / name
-        if in_tree.is_file():
-            try:
-                in_tree.resolve().relative_to(src_root)
-                return True
-            except ValueError:
-                pass
-        target_path = Path(name)
-        if target_path.is_absolute() or ".." in target_path.parts:
-            continue
-        for raw_dir in os.environ.get("BIBINPUTS", "").split(os.pathsep):
-            cleaned = raw_dir.rstrip("/")
-            if not cleaned:
-                continue
-            if (Path(cleaned) / target_path).is_file():
-                return True
-    return False
-
-
-def _has_regenerable_bibliography(local_tex: set[Path], src_root: Path) -> bool:
+def _collect_included_aux_rel_paths(local_tex: set[Path], src_root: Path) -> set[Path]:
+    included_aux: set[Path] = set()
     for tex_path in local_tex:
         text = tex_path.read_text(encoding="utf-8", errors="replace")
         for line in text.splitlines():
             code = _strip_comment(line)
-            for match in BIB_CMD_RE.finditer(code):
-                for item in match.group(1).split(","):
-                    if _bib_source_is_reachable(item, src_root):
+            for match in INCLUDE_RE.finditer(code):
+                child = _resolve_child_tex(src_root, match.group(1))
+                if child is not None:
+                    included_aux.add(child.relative_to(src_root).with_suffix(".aux"))
+    return included_aux
+
+
+def _bib_source_is_reachable(
+    raw_target: str, src_root: Path, *, allow_implicit_ext: bool = True
+) -> bool:
+    target = raw_target.strip()
+    if not target or "\\" in target:
+        return False
+    candidates = (
+        (target,)
+        if (not allow_implicit_ext or target.endswith(".bib"))
+        else (target, f"{target}.bib")
+    )
+    for name in candidates:
+        target_path = Path(name)
+        if target_path.is_absolute():
+            if target_path.is_file():
+                return True
+            continue
+        in_tree = src_root / name
+        if Path(os.path.abspath(in_tree)).is_relative_to(src_root) and in_tree.is_file():
+            return True
+        if ".." in target_path.parts:
+            continue
+        for raw_dir in os.environ.get("BIBINPUTS", "").split(os.pathsep):
+            if not raw_dir:
+                continue
+            recursive = raw_dir.endswith("//")
+            cleaned = raw_dir.rstrip("/") or "/"
+            bib_dir_raw = Path(cleaned)
+            if bib_dir_raw.is_absolute():
+                bib_dir = bib_dir_raw
+            else:
+                cand_dir = Path(os.path.abspath(src_root / bib_dir_raw))
+                if not cand_dir.is_relative_to(src_root):
+                    continue
+                bib_dir = cand_dir
+            if (bib_dir / target_path).is_file():
+                return True
+            if recursive and bib_dir != Path("/") and bib_dir.is_dir():
+                for dirpath, _, _ in os.walk(bib_dir):
+                    if (Path(dirpath) / target_path).is_file():
                         return True
-            for match in ADDBIB_CMD_RE.finditer(code):
-                if _bib_source_is_reachable(match.group(1), src_root):
-                    return True
     return False
+
+
+def _has_regenerable_bibliography(local_tex: set[Path], src_root: Path) -> bool:
+    targets: list[tuple[str, bool]] = []
+    for tex_path in local_tex:
+        text = tex_path.read_text(encoding="utf-8", errors="replace")
+        stripped = "\n".join(_strip_comment(line) for line in text.splitlines())
+        for match in BIB_CMD_RE.finditer(stripped):
+            for item in match.group(1).split(","):
+                cleaned = item.strip()
+                if cleaned:
+                    targets.append((cleaned, True))
+        for match in ADDBIB_CMD_RE.finditer(stripped):
+            cleaned = match.group(1).strip()
+            if cleaned:
+                targets.append((cleaned, False))
+    return bool(targets) and all(
+        _bib_source_is_reachable(name, src_root, allow_implicit_ext=allow_ext)
+        for name, allow_ext in targets
+    )
 
 
 def stage_review_tree(main_tex: Path, stage_dir: Path) -> tuple[Path, int, int]:
     """Stage a temporary build tree mirroring ``main_tex.parent`` with transformed TeX."""
     src_root = main_tex.parent.resolve()
-    main_resolved = main_tex.resolve()
-    local_tex = _collect_local_tex_files(main_resolved)
+    main_staged_src = src_root / main_tex.name
+    local_tex = _collect_local_tex_files(main_staged_src)
 
     stage_dir.mkdir(parents=True, exist_ok=True)
     # Symlink non-transformed sibling entries first, then materialize transformed subtrees.
     tex_rel_paths = {p.relative_to(src_root) for p in local_tex}
-    root_rel = main_resolved.relative_to(src_root)
     skip_rel_paths: set[Path] = {
-        Path(f"{main_resolved.stem}{suffix}") for suffix in ROOT_BUILD_ARTIFACT_SUFFIXES
+        Path(f"{main_staged_src.stem}{suffix}") for suffix in ROOT_BUILD_ARTIFACT_SUFFIXES
     }
-    skip_rel_paths.add(Path(f"{main_resolved.stem}-blx.bib"))
+    skip_rel_paths.add(Path(f"{main_staged_src.stem}-blx.bib"))
+    skip_rel_paths.add(Path(f"{main_staged_src.stem}Notes.bib"))
     if _has_regenerable_bibliography(local_tex, src_root):
-        skip_rel_paths.add(Path(f"{main_resolved.stem}.bbl"))
-    for rel in tex_rel_paths:
-        if rel != root_rel:
-            skip_rel_paths.add(rel.with_suffix(".aux"))
+        skip_rel_paths.add(Path(f"{main_staged_src.stem}.bbl"))
+    skip_rel_paths.update(_collect_included_aux_rel_paths(local_tex, src_root))
     dirs_with_tex: set[Path] = {Path(".")}
     for rel in tex_rel_paths:
         for parent in rel.parents:
@@ -359,12 +397,12 @@ def stage_review_tree(main_tex: Path, stage_dir: Path) -> tuple[Path, int, int]:
         dst.parent.mkdir(parents=True, exist_ok=True)
         transformed, count = transform_tex_source(
             tex_path.read_text(encoding="utf-8"),
-            is_root=(tex_path == main_resolved),
+            is_root=(tex_path == main_staged_src),
         )
         dst.write_text(transformed, encoding="utf-8")
         total_comments += count
 
-    staged_main = stage_dir / main_resolved.relative_to(src_root)
+    staged_main = stage_dir / main_staged_src.relative_to(src_root)
     return staged_main, total_comments, len(local_tex)
 
 
