@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -537,3 +538,116 @@ class PaperWritingReviewBuilderTests(unittest.TestCase):
         self.assertLess(second_pos, para_pos)
         self.assertLess(para_pos, body_pos)
         self.assertLess(body_pos, trailing_pos)
+
+    def test_stage_review_tree_excludes_stale_root_artifacts_and_regenerable_bbl(self) -> None:
+        builder = _load_review_builder()
+        src = self.root / "src"
+        sec_dir = src / "sections"
+        sec_dir.mkdir(parents=True)
+        main = src / "main.tex"
+        main.write_text(
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "\\include{sections/intro}\n"
+            "\\bibliographystyle{unsrt}\n"
+            "\\bibliography{refs}\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        (sec_dir / "intro.tex").write_text("Intro text.\n", encoding="utf-8")
+        (src / "refs.bib").write_text(
+            "@article{a, author={A. Author}, title={T}, journal={J}, year={2025}}\n",
+            encoding="utf-8",
+        )
+        stale_files = [
+            "main.aux",
+            "main.bbl",
+            "main.blg",
+            "main.fdb_latexmk",
+            "main.fls",
+            "main.out",
+            "main.pdf",
+            "main-blx.bib",
+            "sections/intro.aux",
+        ]
+        for rel in stale_files:
+            (src / rel).write_text("stale\n", encoding="utf-8")
+        (src / "supplementary.aux").write_text("xr target\n", encoding="utf-8")
+        (src / "fig1.pdf").write_bytes(b"%PDF-1.4\n")
+
+        stage_dir = self.root / "stage"
+        builder.stage_review_tree(main, stage_dir)
+
+        for rel in stale_files:
+            self.assertFalse((stage_dir / rel).exists(), f"{rel} should be excluded")
+        self.assertTrue((stage_dir / "refs.bib").exists())
+        self.assertTrue((stage_dir / "supplementary.aux").exists())
+        self.assertTrue((stage_dir / "fig1.pdf").exists())
+
+    def test_stage_review_tree_preserves_prebuilt_bbl_when_no_bib_source_exists(self) -> None:
+        builder = _load_review_builder()
+        src = self.root / "src_nobib"
+        src.mkdir()
+        main = src / "main.tex"
+        main.write_text(
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "Cite \\cite{a}.\n"
+            "\\bibliographystyle{unsrt}\n"
+            "\\bibliography{refs}\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        (src / "main.bbl").write_text("\\begin{thebibliography}{1}\n\\end{thebibliography}\n", encoding="utf-8")
+        (src / "main.aux").write_text("\\relax\n", encoding="utf-8")
+
+        stage_dir = self.root / "stage_nobib"
+        builder.stage_review_tree(main, stage_dir)
+
+        self.assertTrue((stage_dir / "main.bbl").exists())
+        self.assertFalse((stage_dir / "main.aux").exists())
+
+    @unittest.skipIf(
+        shutil.which("latexmk") is None or shutil.which("pdftotext") is None,
+        "latexmk and pdftotext are required for end-to-end review PDF build test",
+    )
+    def test_build_review_pdf_ignores_stale_in_tree_bbl_and_aux(self) -> None:
+        builder = _load_review_builder()
+        src = self.root / "src_build"
+        src.mkdir()
+        (src / "refs.bib").write_text(
+            "@article{alpha, author={A. Alpha}, title={Alpha Title}, journal={J}, year={2025}}\n"
+            "@article{beta, author={B. Beta}, title={Beta Title}, journal={J}, year={2026}}\n",
+            encoding="utf-8",
+        )
+        main = src / "main.tex"
+        main.write_text(
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "First \\cite{beta}, second \\cite{alpha}.\n"
+            "\\bibliographystyle{unsrt}\n"
+            "\\bibliography{refs}\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        (src / "main.bbl").write_text(
+            "\\begin{thebibliography}{1}\n"
+            "\\bibitem{alpha}\nA. Alpha. STALE BBL ENTRY ALPHA. 2025.\n"
+            "\\bibitem{beta}\nB. Beta. STALE BBL ENTRY BETA. 2026.\n"
+            "\\end{thebibliography}\n",
+            encoding="utf-8",
+        )
+        (src / "main.aux").write_text(
+            "\\relax\n\\citation{alpha}\n\\citation{beta}\n"
+            "\\bibcite{alpha}{1}\n\\bibcite{beta}{2}\n",
+            encoding="utf-8",
+        )
+
+        out_pdf = self.root / "review.pdf"
+        report = builder.build_review_pdf(main, out_pdf)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["warning_count"], 0)
+        text = subprocess.check_output(["pdftotext", str(out_pdf), "-"], text=True)
+        self.assertNotIn("STALE BBL ENTRY", text)
+        self.assertIn("First [1], second [2]", text)
+        self.assertLess(text.index("Beta title"), text.index("Alpha title"))

@@ -21,6 +21,30 @@ import tempfile
 from pathlib import Path
 
 INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]+)\}")
+BIB_CMD_RE = re.compile(r"\\(?:no)?bibliography\s*\{([^}]+)\}")
+ADDBIB_CMD_RE = re.compile(r"\\addbibresource(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}")
+ROOT_BUILD_ARTIFACT_SUFFIXES = (
+    ".aux",
+    ".blg",
+    ".bcf",
+    ".run.xml",
+    ".fls",
+    ".fdb_latexmk",
+    ".log",
+    ".out",
+    ".toc",
+    ".lof",
+    ".lot",
+    ".idx",
+    ".ilg",
+    ".ind",
+    ".nav",
+    ".snm",
+    ".vrb",
+    ".brf",
+    ".synctex.gz",
+    ".pdf",
+)
 AUTHOR_COMMENT_RE = re.compile(r"^\s*%\s*\\([a-zA-Z]{2,20})\{(.*)\}\s*$")
 DISPOSITION_RE = re.compile(
     r"^\s*%\s*(Addressed|Pending(?:\s*\([^)]*\))?|Decision needed(?:\s*\([^)]*\))?|Declined)\s*:\s*(.*)\s*$"
@@ -247,6 +271,46 @@ def _collect_local_tex_files(main_tex: Path) -> set[Path]:
     return found
 
 
+def _bib_source_is_reachable(raw_target: str, src_root: Path) -> bool:
+    target = raw_target.strip()
+    if not target or "\\" in target:
+        return False
+    candidates = (target,) if target.endswith(".bib") else (target, f"{target}.bib")
+    for name in candidates:
+        in_tree = src_root / name
+        if in_tree.is_file():
+            try:
+                in_tree.resolve().relative_to(src_root)
+                return True
+            except ValueError:
+                pass
+        target_path = Path(name)
+        if target_path.is_absolute() or ".." in target_path.parts:
+            continue
+        for raw_dir in os.environ.get("BIBINPUTS", "").split(os.pathsep):
+            cleaned = raw_dir.rstrip("/")
+            if not cleaned:
+                continue
+            if (Path(cleaned) / target_path).is_file():
+                return True
+    return False
+
+
+def _has_regenerable_bibliography(local_tex: set[Path], src_root: Path) -> bool:
+    for tex_path in local_tex:
+        text = tex_path.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            code = _strip_comment(line)
+            for match in BIB_CMD_RE.finditer(code):
+                for item in match.group(1).split(","):
+                    if _bib_source_is_reachable(item, src_root):
+                        return True
+            for match in ADDBIB_CMD_RE.finditer(code):
+                if _bib_source_is_reachable(match.group(1), src_root):
+                    return True
+    return False
+
+
 def stage_review_tree(main_tex: Path, stage_dir: Path) -> tuple[Path, int, int]:
     """Stage a temporary build tree mirroring ``main_tex.parent`` with transformed TeX."""
     src_root = main_tex.parent.resolve()
@@ -256,6 +320,16 @@ def stage_review_tree(main_tex: Path, stage_dir: Path) -> tuple[Path, int, int]:
     stage_dir.mkdir(parents=True, exist_ok=True)
     # Symlink non-transformed sibling entries first, then materialize transformed subtrees.
     tex_rel_paths = {p.relative_to(src_root) for p in local_tex}
+    root_rel = main_resolved.relative_to(src_root)
+    skip_rel_paths: set[Path] = {
+        Path(f"{main_resolved.stem}{suffix}") for suffix in ROOT_BUILD_ARTIFACT_SUFFIXES
+    }
+    skip_rel_paths.add(Path(f"{main_resolved.stem}-blx.bib"))
+    if _has_regenerable_bibliography(local_tex, src_root):
+        skip_rel_paths.add(Path(f"{main_resolved.stem}.bbl"))
+    for rel in tex_rel_paths:
+        if rel != root_rel:
+            skip_rel_paths.add(rel.with_suffix(".aux"))
     dirs_with_tex: set[Path] = {Path(".")}
     for rel in tex_rel_paths:
         for parent in rel.parents:
@@ -273,7 +347,7 @@ def stage_review_tree(main_tex: Path, stage_dir: Path) -> tuple[Path, int, int]:
                     _mirror_dir(rel_entry)
                 else:
                     os.symlink(entry, dst_entry)
-            elif rel_entry not in tex_rel_paths:
+            elif rel_entry not in tex_rel_paths and rel_entry not in skip_rel_paths:
                 os.symlink(entry, dst_entry)
 
     _mirror_dir(Path("."))
