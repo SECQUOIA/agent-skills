@@ -200,6 +200,21 @@ class MetadataTests(unittest.TestCase):
                     validator.validate(self.root, require_repo_identity=False), []
                 )
 
+    def test_body_todo_placeholder_rejected_outside_code_blocks(self):
+        self.write_skill(body="Intro.\n[TODO: fill in]\n")
+        errors = validator.validate(self.root)
+        self.assertTrue(any("[TODO:" in item for item in errors))
+
+        self.write_skill(
+            body=(
+                "```markdown\n[TODO: example]\n```\n"
+                "~~~\n[TODO: example]\n~~~\n"
+                "Inline `[TODO: example]`.\n"
+                "<!-- [TODO: example] -->\n"
+            )
+        )
+        self.assertEqual(validator.validate(self.root), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,7 @@ INTERFACE_KEYS = {
     "icon_large", "brand_color",
 }
 FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.S)
+BODY_TODO = re.compile(r"^[ ]{0,3}\[TODO:[^\n]*\][ \t]*$", re.M)
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 DESTINATION = r'(?:<([^>\n]*)>|((?:\\.|[^\s()\\]|\([^()\n]*\))+))'
 INLINE_LINK = re.compile(
@@ -256,6 +257,11 @@ def validate(root: Path, *, require_repo_identity: bool | None = None,
                     errors,
                     require_repo_identity=require_repo_identity,
                 )
+                body = prose(FRONTMATTER.sub("", text, count=1))
+                if BODY_TODO.search(body):
+                    errors.append(
+                        f"{path}: body contains an unfinished [TODO: ...] placeholder"
+                    )
             validate_links(path, text, root, errors, anchors)
         sidecar = entry.parent / "agents/openai.yaml"
         if sidecar.is_file():
