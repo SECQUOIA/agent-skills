@@ -69,10 +69,14 @@ change only the smallest appropriate owner.
   contracts change. Keep private skill names and contents outside tracked files.
   Keep shared instructions agent-neutral and frontmatter compatible with both
   consumers; place client-specific metadata in its supported sidecar/configuration.
-- Validate each changed skill using the available skill-creator validator with
-  absolute paths and a dependency-equipped interpreter. Missing tooling is a
-  validation limitation, not proof of invalid content. Check relative links and
-  relevant sidecar/catalog/install surfaces; run changed executable helpers.
+- Validate each changed skill using the managed repository's metadata and link
+  validator (and test suite) when present, or the available `skill-creator`
+  validator for standalone skills, using absolute paths and a
+  dependency-equipped interpreter. Do not report an absent client-bundled
+  `skill-creator` as a limitation when the repository validator ran; report
+  genuinely missing tooling as a validation limitation, not proof of invalid
+  content. Check relative links and relevant sidecar/catalog/install surfaces;
+  run changed executable helpers.
 - For substantial routing or permission changes, use realistic behavioral cases,
   including requests that must not activate the workflow. For model upgrades,
   compare against the previous skill and a policy-equivalent minimal baseline;

@@ -8,9 +8,11 @@ not prove a rendered/generated result is correct.
 
 Materialize the exact candidate in a clean scratch checkout/archive. Verify required
 inputs are tracked or explicitly supplied, then force the generator to run: archive
-mtimes can cause `make`/`latexmk` to declare committed targets up to date. Confirm it
-actually wrote the output. A generator with missing inputs should fail before
-clobbering a committed artifact with empty/placeholder content.
+mtimes can cause `make`/`latexmk` to declare committed targets up to date, and stale
+in-tree LaTeX outputs (`<stem>.aux`, regenerable `<stem>.bbl`) in the source working
+directory can override `-outdir=` artifacts and silently emit stale citations with
+zero warnings. Confirm it actually wrote the output. A generator with missing inputs
+should fail before clobbering a committed artifact with empty/placeholder content.
 
 For generators that recursively replace an output directory, validate the resolved
 deletion target before any cleanup, including symlink aliases. Reject

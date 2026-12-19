@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT_PATH = (
     Path(__file__).resolve().parents[1]
@@ -537,3 +540,224 @@ class PaperWritingReviewBuilderTests(unittest.TestCase):
         self.assertLess(second_pos, para_pos)
         self.assertLess(para_pos, body_pos)
         self.assertLess(body_pos, trailing_pos)
+
+    def test_stage_review_tree_excludes_stale_root_artifacts_and_regenerable_bbl(self) -> None:
+        builder = _load_review_builder()
+        src = self.root / "src"
+        sec_dir = src / "sections"
+        sec_dir.mkdir(parents=True)
+        main = src / "main.tex"
+        main.write_text(
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "\\include{sections/intro}\n"
+            "\\input{sections/macros}\n"
+            "\\bibliographystyle{unsrt}\n"
+            "\\bibliography{refs}\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        (sec_dir / "intro.tex").write_text("Intro text.\n", encoding="utf-8")
+        (sec_dir / "macros.tex").write_text("% macro file\n", encoding="utf-8")
+        (src / "refs.bib").write_text(
+            "@article{a, author={A. Author}, title={T}, journal={J}, year={2025}}\n",
+            encoding="utf-8",
+        )
+        stale_files = [
+            "main.aux",
+            "main.bbl",
+            "main.blg",
+            "main.fdb_latexmk",
+            "main.fls",
+            "main.out",
+            "main.pdf",
+            "main-blx.bib",
+            "mainNotes.bib",
+            "sections/intro.aux",
+        ]
+        for rel in stale_files:
+            (src / rel).write_text("stale\n", encoding="utf-8")
+        (sec_dir / "macros.aux").write_text("unrelated input aux\n", encoding="utf-8")
+        (src / "supplementary.aux").write_text("xr target\n", encoding="utf-8")
+        (src / "fig1.pdf").write_bytes(b"%PDF-1.4\n")
+
+        stage_dir = self.root / "stage"
+        with mock.patch.dict(os.environ, {"BIBINPUTS": ""}):
+            builder.stage_review_tree(main, stage_dir)
+
+        for rel in stale_files:
+            self.assertFalse((stage_dir / rel).exists(), f"{rel} should be excluded")
+        self.assertTrue((stage_dir / "refs.bib").exists())
+        self.assertTrue((stage_dir / "sections" / "macros.aux").exists())
+        self.assertTrue((stage_dir / "supplementary.aux").exists())
+        self.assertTrue((stage_dir / "fig1.pdf").exists())
+
+    def test_stage_review_tree_preserves_prebuilt_bbl_when_no_bib_source_exists(self) -> None:
+        builder = _load_review_builder()
+        src = self.root / "src_nobib"
+        src.mkdir()
+        main = src / "main.tex"
+        main.write_text(
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "Cite \\cite{a}.\n"
+            "\\bibliographystyle{unsrt}\n"
+            "\\bibliography{refs}\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        (src / "main.bbl").write_text("\\begin{thebibliography}{1}\n\\end{thebibliography}\n", encoding="utf-8")
+        (src / "main.aux").write_text("\\relax\n", encoding="utf-8")
+
+        stage_dir = self.root / "stage_nobib"
+        with mock.patch.dict(os.environ, {"BIBINPUTS": ""}):
+            builder.stage_review_tree(main, stage_dir)
+
+        self.assertTrue((stage_dir / "main.bbl").exists())
+        self.assertFalse((stage_dir / "main.aux").exists())
+
+    def test_stage_review_tree_partial_bibliography_preserves_prebuilt_bbl(self) -> None:
+        builder = _load_review_builder()
+        for name, body in (
+            ("bibtex", "\\bibliography{refs,missing}\n"),
+            ("biblatex", "\\addbibresource{refs.bib}\n\\addbibresource{missing.bib}\n"),
+        ):
+            with self.subTest(case=name):
+                src = self.root / f"src_partial_{name}"
+                src.mkdir()
+                main = src / "main.tex"
+                main.write_text(
+                    "\\documentclass{article}\n\\begin{document}\n" + body + "\\end{document}\n",
+                    encoding="utf-8",
+                )
+                (src / "refs.bib").write_text("@article{a, title={T}}\n", encoding="utf-8")
+                (src / "main.bbl").write_text("\\begin{thebibliography}{1}\n\\end{thebibliography}\n", encoding="utf-8")
+                stage_dir = self.root / f"stage_partial_{name}"
+                with mock.patch.dict(os.environ, {"BIBINPUTS": ""}):
+                    builder.stage_review_tree(main, stage_dir)
+                self.assertTrue((stage_dir / "main.bbl").exists())
+
+    def test_stage_review_tree_handles_symlinked_multiline_and_addbibresource_bibs(self) -> None:
+        builder = _load_review_builder()
+        shared = self.root / "shared_bib"
+        shared.mkdir()
+        shared_refs = shared / "refs.bib"
+        shared_refs.write_text("@article{a, title={T}}\n", encoding="utf-8")
+
+        cases = (
+            ("symlink_multiline", "\\bibliography{\n  refs\n}\n", False),
+            ("addbibresource_ext", "\\addbibresource{refs.bib}\n", False),
+            ("addbibresource_noext", "\\addbibresource{refs}\n", True),
+        )
+        for name, body, expect_bbl_kept in cases:
+            with self.subTest(case=name):
+                src = self.root / f"src_{name}"
+                src.mkdir()
+                main = src / "main.tex"
+                main.write_text(
+                    "\\documentclass{article}\n\\begin{document}\n" + body + "\\end{document}\n",
+                    encoding="utf-8",
+                )
+                (src / "refs.bib").symlink_to(shared_refs)
+                (src / "main.bbl").write_text("\\begin{thebibliography}{1}\n\\end{thebibliography}\n", encoding="utf-8")
+                stage_dir = self.root / f"stage_{name}"
+                with mock.patch.dict(os.environ, {"BIBINPUTS": ""}):
+                    builder.stage_review_tree(main, stage_dir)
+                self.assertEqual((stage_dir / "main.bbl").exists(), expect_bbl_kept)
+
+    def test_stage_review_tree_resolves_bibinputs_against_stage_dir(self) -> None:
+        builder = _load_review_builder()
+        shared = self.root / "bibinputs_shared"
+        nested = shared / "nested"
+        nested.mkdir(parents=True)
+        shared_refs = nested / "refs.bib"
+        shared_refs.write_text("@article{a, title={T}}\n", encoding="utf-8")
+
+        cwd_dir = self.root / "caller_cwd"
+        cwd_dir.mkdir()
+        (cwd_dir / "refs.bib").write_text("@article{a, title={Wrong CWD}}\n", encoding="utf-8")
+
+        src = self.root / "src_bibinputs"
+        src.mkdir()
+        main = src / "main.tex"
+        main.write_text(
+            "\\documentclass{article}\n\\begin{document}\n\\bibliography{refs}\n\\end{document}\n",
+            encoding="utf-8",
+        )
+        (src / "main.bbl").write_text("\\begin{thebibliography}{1}\n\\end{thebibliography}\n", encoding="utf-8")
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(cwd_dir)
+            for label, bibinputs, expect_bbl_kept in (
+                ("relative_parent", "../bibinputs_shared/nested", True),
+                ("relative_dot_caller_cwd", ".", True),
+                ("recursive_abs", f"{shared}//", False),
+            ):
+                with self.subTest(case=label):
+                    stage_dir = self.root / f"stage_bibinputs_{label}"
+                    with mock.patch.dict(os.environ, {"BIBINPUTS": bibinputs}):
+                        builder.stage_review_tree(main, stage_dir)
+                    self.assertEqual((stage_dir / "main.bbl").exists(), expect_bbl_kept)
+        finally:
+            os.chdir(old_cwd)
+
+        abs_src = self.root / "src_abs_bib"
+        abs_src.mkdir()
+        abs_main = abs_src / "main.tex"
+        abs_main.write_text(
+            "\\documentclass{article}\n\\begin{document}\n"
+            f"\\bibliography{{{nested / 'refs'}}}\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        (abs_src / "main.bbl").write_text("\\begin{thebibliography}{1}\n\\end{thebibliography}\n", encoding="utf-8")
+        abs_stage = self.root / "stage_abs_bib"
+        with mock.patch.dict(os.environ, {"BIBINPUTS": ""}):
+            builder.stage_review_tree(abs_main, abs_stage)
+        self.assertFalse((abs_stage / "main.bbl").exists())
+
+    @unittest.skipIf(
+        shutil.which("latexmk") is None or shutil.which("pdftotext") is None,
+        "latexmk and pdftotext are required for end-to-end review PDF build test",
+    )
+    def test_build_review_pdf_ignores_stale_in_tree_bbl_and_aux(self) -> None:
+        builder = _load_review_builder()
+        src = self.root / "src_build"
+        src.mkdir()
+        (src / "refs.bib").write_text(
+            "@article{alpha, author={A. Alpha}, title={Alpha Title}, journal={J}, year={2025}}\n"
+            "@article{beta, author={B. Beta}, title={Beta Title}, journal={J}, year={2026}}\n",
+            encoding="utf-8",
+        )
+        main = src / "main.tex"
+        main.write_text(
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "First \\cite{beta}, second \\cite{alpha}.\n"
+            "\\bibliographystyle{unsrt}\n"
+            "\\bibliography{refs}\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        (src / "main.bbl").write_text(
+            "\\begin{thebibliography}{1}\n"
+            "\\bibitem{alpha}\nA. Alpha. STALE BBL ENTRY ALPHA. 2025.\n"
+            "\\bibitem{beta}\nB. Beta. STALE BBL ENTRY BETA. 2026.\n"
+            "\\end{thebibliography}\n",
+            encoding="utf-8",
+        )
+        (src / "main.aux").write_text(
+            "\\relax\n\\citation{alpha}\n\\citation{beta}\n"
+            "\\bibcite{alpha}{1}\n\\bibcite{beta}{2}\n",
+            encoding="utf-8",
+        )
+
+        out_pdf = self.root / "review.pdf"
+        report = builder.build_review_pdf(main, out_pdf)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["warning_count"], 0)
+        text = subprocess.check_output(["pdftotext", str(out_pdf), "-"], text=True)
+        self.assertNotIn("STALE BBL ENTRY", text)
+        self.assertIn("First [1], second [2]", text)
+        self.assertLess(text.index("Beta title"), text.index("Alpha title"))
