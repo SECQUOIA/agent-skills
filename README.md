@@ -15,7 +15,7 @@ is the source of truth, with changes reviewed through pull requests.
 | `gh-verify-review-resolution` | Verify existing feedback; publish only when requested |
 | `gh-merge-pr` | Verify readiness and merge a PR |
 | `gh-julia-release` | Publish through Julia General or a documented URL-only release workflow |
-| `gh-pages-deployment` | Investigate Pages or other documentation hosting; change configuration when requested |
+| `gh-pages-deployment` | Diagnose, enable, or update GitHub Pages and hosted documentation sites when requested |
 | `gh-workflow-conventions` | Shared GitHub policy and reference routing |
 | `explain-pr-to-me` | Explain a PR without publishing or editing project files |
 | `apply-conversation-lessons` | Make requested, evidence-backed improvements to existing skills |

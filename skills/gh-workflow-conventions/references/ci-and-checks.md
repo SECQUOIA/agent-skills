@@ -5,20 +5,30 @@ belongs to a repository, exact head SHA, event, run, and attempt.
 
 ## Complete a published PR
 
-For implementation, review-fix, and skills-submission workflows, verified
-current-head CI is part of delivery when CI is configured. Keep observing ordinary
-queued/running checks with progress updates. Bounds on individual watch calls do
-not end this work; a draft PR or passing local tests does not remove the CI gate.
-Diagnose failures and complete authorized fixes within the owning workflow's
-cumulative attempt limit. Keep draft, review, and merge decisions within their
-existing authorization and policy.
+For any authorized push to an open PR or CI-checked branch, including
+implementation, review-fix, skills-submission, and documentation or manuscript
+updates, verified current-head CI is part of delivery when CI is configured. Keep
+observing ordinary queued/running checks with progress updates. Bounds on
+individual watch calls do not end this work; a draft PR, non-code commit, or
+passing local tests does not remove the CI gate. Diagnose failures and complete
+authorized fixes within the owning workflow's cumulative attempt limit. Do not
+dismiss a red check on the pushed head as pre-existing or unrelated merely
+because the new commit touched other files: inspect the failing logs, fix
+straightforward branch-owned failures (such as lint, formatting, or regressions
+introduced on that branch) within the fix budget and re-verify green CI, or, if
+the failure is external, already failing on the base branch, or requires changes
+outside authorized scope, report the exact failing check, root cause, and options
+instead of silently handing back a red PR. Keep draft, review, and merge decisions
+within their existing authorization and policy.
 
-Honor explicitly limited local-only, publish-only, or status-only requests. A user
-stop, an explicit overall time/resource limit, a demonstrated external blocker,
-or an exhausted fix budget can require an incomplete handoff: report the exact
-head, unfinished checks, evidence for the stopping reason, and remaining action.
-Ordinary CI runtime or one watch timeout is not such a blocker. Read-only CI
-status requests may report the current state without waiting for completion.
+Honor explicit local-only, status-only, or no-CI-wait limits; a terse request to
+push or add commits to a PR narrows follow-up actions (such as comments, reviews,
+or merges) rather than waiving CI verification. A user stop, an explicit overall
+time/resource limit, a demonstrated external blocker, or an exhausted fix budget
+can require an incomplete handoff: report the exact head, unfinished checks,
+evidence for the stopping reason, and remaining action. Ordinary CI runtime or one
+watch timeout is not such a blocker. Read-only CI status requests may report the
+current state without waiting for completion.
 
 ## Observe the actual head
 

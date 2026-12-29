@@ -8,9 +8,11 @@ not prove a rendered/generated result is correct.
 
 Materialize the exact candidate in a clean scratch checkout/archive. Verify required
 inputs are tracked or explicitly supplied, then force the generator to run: archive
-mtimes can cause `make`/`latexmk` to declare committed targets up to date. Confirm it
-actually wrote the output. A generator with missing inputs should fail before
-clobbering a committed artifact with empty/placeholder content.
+mtimes can cause `make`/`latexmk` to declare committed targets up to date, and stale
+in-tree LaTeX outputs (`<stem>.aux`, regenerable `<stem>.bbl`) in the source working
+directory can override `-outdir=` artifacts and silently emit stale citations with
+zero warnings. Confirm it actually wrote the output. A generator with missing inputs
+should fail before clobbering a committed artifact with empty/placeholder content.
 
 For generators that recursively replace an output directory, validate the resolved
 deletion target before any cleanup, including symlink aliases. Reject
@@ -82,6 +84,16 @@ primary-document selection unambiguous.
 Compare the consumer-built PDF with the delivered target at the stated equality
 layer. Compiling a hand-selected repository wrapper alone does not establish
 upload readiness; disclose any receiving-service behavior that remains untested.
+
+When a coauthor returns an externally edited or cleaned manuscript archive
+(such as an Overleaf or arXiv export), diff its TeX sources and figures against
+canonical repository `HEAD` before adopting it or deriving another venue's
+upload; preserve deliberate human edits (for example, approved funding or
+affiliation wording) without silently reverting recent repository fixes or
+regenerated assets. When stripping review comments, draft toggles, or author
+macros for an external source archive, scan and sanitize both the preamble
+(including `\title`, `\author`, and macro definitions) and the document body
+rather than only text after `\begin{document}`.
 
 ## Frozen research snapshots
 
