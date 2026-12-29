@@ -424,6 +424,84 @@ See \crossref{tab:abc1234}, \nested{fig:overview}, \ref*{sec:results} and \hyper
             "uncited_back_matter_section",
         }, checks)
 
+    def test_submission_mode_rejects_active_review_macros_in_preamble_and_body(self) -> None:
+        audit = _load_module()
+        main = self.source(
+            "main.tex",
+            "\\documentclass{article}\n"
+            "\\ifdefined\\SHOWCOMMENTS\n"
+            "\\fi\n"
+            "\\newcommand{\\coauthornote}[1]{#1}\n"
+            "\\author{A. Author\\coauthornote{Check affiliation}}\n"
+            "\\begin{document}\n"
+            "\\reviewnote{David}{Q}{Addressed}{A}\n"
+            "\\reviewnotepending{Alice}{Q}{Pending}{A}\n"
+            "\\reviewbanner{Draft}\n"
+            "\\coauthor{Alice}\n"
+            "{Check \\emph{this}}\n"
+            "\\end{document}\n",
+        )
+        supp = self.source(
+            "supp.tex",
+            "\\providecommand{\\coauthor}[2]{#1: #2}\n"
+            "\\coauthornote{Supp check}\n",
+        )
+        working = audit.audit_document(main, mode="working", supplement_paths=[supp])
+        self.assertTrue(working["ok"], working["issues"])
+
+        submission = audit.audit_document(main, mode="submission", supplement_paths=[supp])
+        self.assertFalse(submission["ok"])
+        found = [(i["check"], i["file"], i["line"]) for i in submission["issues"]]
+        self.assertEqual(
+            found,
+            [
+                ("review_macro_in_submission", str(main), 2),
+                ("review_macro_in_submission", str(main), 4),
+                ("review_macro_in_submission", str(main), 5),
+                ("review_macro_in_submission", str(main), 7),
+                ("review_macro_in_submission", str(main), 8),
+                ("review_macro_in_submission", str(main), 9),
+                ("review_macro_in_submission", str(main), 10),
+                ("review_macro_in_submission", str(supp), 1),
+                ("review_macro_in_submission", str(supp), 2),
+            ],
+        )
+
+        clean_main = self.source(
+            "clean.tex",
+            "\\documentclass{article}\n"
+            "\\newcommand{\\coauthor}[1]{#1}\n"
+            "\\begin{document}\n"
+            "\\coauthor{Jane Doe}\n"
+            "\\end{document}\n",
+        )
+        clean_report = audit.audit_document(clean_main, mode="submission")
+        self.assertTrue(clean_report["ok"], clean_report["issues"])
+
+    def test_submission_audit_rejects_build_review_pdf_staged_tree(self) -> None:
+        builder = _load_review_builder()
+        audit = _load_module()
+        src = self.root / "src_staged_audit"
+        src.mkdir()
+        main = src / "main.tex"
+        main.write_text(
+            "\\documentclass{article}\n"
+            "\\begin{document}\n"
+            "% \\david{Check equation.}\n"
+            "% Addressed: Checked.\n"
+            "Body text.\n"
+            "\\end{document}\n",
+            encoding="utf-8",
+        )
+        stage_dir = self.root / "stage_audit"
+        staged_main, _, _ = builder.stage_review_tree(main, stage_dir)
+        report = audit.audit_document(staged_main, mode="submission")
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "review_macro_in_submission",
+            {i["check"] for i in report["issues"]},
+        )
+
 
 BUILD_REVIEW_SCRIPT_PATH = (
     Path(__file__).resolve().parents[1]

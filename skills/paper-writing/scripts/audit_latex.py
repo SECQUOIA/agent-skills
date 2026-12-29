@@ -8,7 +8,7 @@ Checks:
   markers, literal DOI or repository URL placeholders, or prose em-dashes.
 - Working mode: every archived author comment (`% \\<author>{...}`) has an immediate disposition
   line (`% Addressed:`, `% Pending`, `% Decision needed`, or `% Declined:`).
-- Submission mode: reject unresolved inputs, archived author comments and disposition lines.
+- Submission mode: reject unresolved inputs, archived author comments, disposition lines, and active review macros or draft toggles across preamble and body.
 
 Unverified literal references and hash-like build identifiers require human review
 and count as findings. This source scan cannot infer numbering from a rendered PDF.
@@ -129,6 +129,11 @@ PLOT_DATA_RE = re.compile(
 SHARD_RE = re.compile(r"\b\d+\s+(?:fresh\s+|independent\s+|verified\s+|concurrent\s+)*shards?\b", re.I)
 PENDING_RE = re.compile(r"\\(?:todo|pending)\{")
 PROSE_EMDASH_RE = re.compile(r"[A-Za-z0-9\)](?:\s*---\s*|---)[A-Za-z0-9\(]")
+REVIEW_MACRO_RE = re.compile(
+    r"\\(?:SHOWCOMMENTS|reviewnote|reviewnotepending|reviewbanner|coauthornote)\b"
+    + r"|\\coauthor\b\s*" + ARGUMENT + r"\s*" + ARGUMENT
+    + r"|\\(?:newcommand|renewcommand|providecommand)\*?\s*\{?\s*\\coauthor\s*\}?\s*\[2\]"
+)
 
 
 def strip_comment(line: str) -> str:
@@ -281,7 +286,18 @@ def audit_document(
         in_float = None
         lines = expand_tex(document, scanned, unresolved_inputs=unresolved)
         all_lines.extend(lines)
-        text = normalize_ref_wrappers("\n".join(strip_comment(raw) for _, _, raw in lines))
+        raw_code = "\n".join(strip_comment(raw) for _, _, raw in lines)
+        if mode == "submission":
+            for match in REVIEW_MACRO_RE.finditer(raw_code):
+                line_idx = raw_code.count("\n", 0, match.start())
+                m_path, m_lineno, _ = lines[line_idx]
+                issues.append({
+                    "check": "review_macro_in_submission",
+                    "file": str(m_path),
+                    "line": m_lineno,
+                    "detail": " ".join(match.group().split())[:120],
+                })
+        text = normalize_ref_wrappers(raw_code)
         code = SOURCE_RE.sub(blank, text)
         captions = {label: kind for kind, label in CAPTION_OF_RE.findall(code)}
         # Hide only the data argument. Plot options, legends and captions can contain prose.
