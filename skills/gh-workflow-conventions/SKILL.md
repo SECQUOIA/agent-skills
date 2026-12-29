@@ -127,6 +127,6 @@ verify that the referenced files are already pushed and visible there; if they
 remain local, publish them when authorized or mark publication as pending inside
 the draft itself. Do not claim completion while required current-head checks
 remain unverified. Apply the
-[published-PR completion gate](references/ci-and-checks.md) before delivering code
-changes; an individual watch timeout does not complete the workflow. Report each
-target independently when a request names several objects.
+[published-PR completion gate](references/ci-and-checks.md) before delivering
+pushed PR or branch changes; an individual watch timeout does not complete the
+workflow. Report each target independently when a request names several objects.
