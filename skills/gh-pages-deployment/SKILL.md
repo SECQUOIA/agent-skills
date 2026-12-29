@@ -1,6 +1,6 @@
 ---
 name: gh-pages-deployment
-description: Diagnose stale or missing GitHub Pages and hosted documentation sites. Use for deployment checks or requested deployment changes; diagnosis alone does not authorize settings or workflow changes.
+description: Diagnose, enable, or update GitHub Pages and hosted documentation sites. Use for deployment checks, new site publication (including from private repositories), or requested deployment changes; diagnosis alone does not authorize settings or workflow changes.
 license: MIT
 metadata:
   author: David E. Bernal Neira <dbernaln@purdue.edu>
