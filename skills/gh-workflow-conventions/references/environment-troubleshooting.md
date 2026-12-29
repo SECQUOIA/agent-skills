@@ -63,6 +63,11 @@ distinguish executable discovery, sandbox denial, TLS/proxy CA-bundle errors
 when it requires its own CA-bundle variable such as `GRB_CAFILE="$SSL_CERT_FILE"`
 rather than `SSL_CERT_FILE`), and license failure; never misreport a CA-bundle
 mismatch as an invalid/expired license or disable TLS certificate verification.
+For license-file solvers (such as Gurobi), also distinguish an unconfigured
+size-limited fallback license or an expired default license file from an active
+license elsewhere on the host (checking `GRB_LICENSE_FILE` and standard local
+license paths without printing license contents, and confirming full capacity
+with an above-limit probe model) before reporting the licensed solver unavailable.
 
 ## Process diagnostics
 

@@ -7,7 +7,12 @@ Use the repository's documented commands, dependency profile, runtime, tool
 versions, and flags. Select an existing suitable project environment before
 installing anything; optional-backend, docs, and benchmark environments may differ.
 Do not mutate a shared/base installation to make a check pass. If setup is needed,
-prefer an isolated scratch environment and already-compatible local caches.
+prefer an isolated scratch environment and already-compatible local caches. Do not
+accept a bare default interpreter missing the repository's declared dependencies or
+locally licensed optional solvers as a verification limit when a fast isolated
+scratch environment (for example `uv venv` or `python -m venv` outside the
+repository) can be built from the declared manifest and authorized packages or
+caches.
 
 A solver-free adapter test must also respect its declared dependency profile.
 Faking optimization does not remove an optional native package required at
