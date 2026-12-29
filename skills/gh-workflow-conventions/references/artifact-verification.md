@@ -85,6 +85,16 @@ Compare the consumer-built PDF with the delivered target at the stated equality
 layer. Compiling a hand-selected repository wrapper alone does not establish
 upload readiness; disclose any receiving-service behavior that remains untested.
 
+When a coauthor returns an externally edited or cleaned manuscript archive
+(such as an Overleaf or arXiv export), diff its TeX sources and figures against
+canonical repository `HEAD` before adopting it or deriving another venue's
+upload; preserve deliberate human edits (for example, approved funding or
+affiliation wording) without silently reverting recent repository fixes or
+regenerated assets. When stripping review comments, draft toggles, or author
+macros for an external source archive, scan and sanitize both the preamble
+(including `\title`, `\author`, and macro definitions) and the document body
+rather than only text after `\begin{document}`.
+
 ## Frozen research snapshots
 
 Resolve whether a requested paper freeze means protecting a source/data snapshot
